@@ -22,7 +22,8 @@ These screenshots show the thumbnail controls, immersive popup player, upper-lef
 ## Features
 
 - Adds convenient preview and comment controls to supported YouTube thumbnails.
-- Opens a cleaner immersive popup player and attempts to prewarm the actual video silently while a thumbnail is hovered; the warmed iframe is reused when playback is opened.
+- Opens a cleaner immersive popup player with configurable hover prewarming (defaults to prewarming when hovering the `▶` button so homepage native previews stay uninterrupted).
+- **Chapters sidebar:** automatically detects video chapters and adds a `☰` toggle in the upper-left controls (also triggered by clicking the player's bottom chapter title) for side-by-side chapter browsing and instant seeking.
 - **Max quality shortcut:** the `Max` button in the popup player's upper-left controls automatically selects the highest quality currently available for the video.
 - **Long-press speed control:** holding an arrow key activates 3× playback speed, rather than repeatedly seeking in 5-second increments. This is a script-specific behavior, not an official YouTube feature.
 - **Exit the popup:** press `Esc`, or click the blank area between the video surface and the browser edge.
@@ -32,11 +33,13 @@ These screenshots show the thumbnail controls, immersive popup player, upper-lef
 
 ### UI refinement in this derivative
 
-In the immersive popup, **the three UI buttons originally positioned on the right side of the player have been moved to the upper-left corner**. Their styling is intentionally subtle and translucent where possible, helping them blend into the video background and reducing distraction from the content. The `Max` button automatically chooses the highest quality currently available for the video.
+In the immersive popup, **the UI controls originally positioned on the right side of the player have been moved to the upper-left corner**. Their styling is intentionally subtle and translucent where possible, helping them blend into the video background and reducing distraction from the content. When a video has chapters, a compact `☰ N` button appears alongside `Max` to toggle the chapters sidebar.
 
-### Known issue: homepage thumbnail preview can restart
+### Hover prewarm & homepage preview behavior
 
-When the mouse remains over a recommended video thumbnail on the YouTube homepage, YouTube's own preview may restart from the beginning within roughly two seconds. The homepage preview and this script's hidden-player preloading can conflict. **The current build prioritizes preloading the actual player for faster popup playback**, so the brief/restarting native thumbnail preview is a known trade-off, not a claim that both behaviors work perfectly together. This behavior may vary with YouTube's page implementation.
+Since `v1.6.0`, hover prewarming defaults to **Hover `▶` button only** (configurable in **Open Settings** between *Hover `▶` button only*, *Off*, and *Hover entire thumbnail*), so YouTube's native homepage preview plays without interruption. If you manually switch back to *Hover entire thumbnail*, YouTube's native preview may still restart after roughly two seconds due to the background preload iframe competing with the card preview.
+
+See [CHANGELOG.md](./CHANGELOG.md) for the full release history.
 
 ## Installation
 
@@ -90,7 +93,8 @@ Open source means making provenance and changes visible. Please preserve attribu
 ### 功能
 
 - 在 YouTube 视频缩略图上添加预览和评论入口。
-- 打开更干净的沉浸式悬浮播放器；鼠标悬停缩略图时尝试静音预热实际视频，并在打开播放器时复用该 iframe，以减少等待。
+- 打开更干净的沉浸式悬浮播放器，支持三档悬停预热模式（默认仅在鼠标悬停 `▶` 按钮时预热，不打断首页原生小预览）。
+- **沉浸式章节目录**：自动识别视频章节，并在左上角控制栏提供 `☰` 按钮（也可直接点击播放器底部章节标题）展开右侧目录，支持点击跳转与实时高亮。
 - **Max 最高画质按钮**：点击悬浮播放器左上角的 `Max`，自动选择当前视频可用的最高画质。
 - **长按方向键倍速**：按住方向键可启动 3 倍速播放，而不是反复按官方常见的 5 秒步进进行快进/快退。这是脚本提供的行为，并非 YouTube 官方功能。
 - **退出悬浮播放器**：按 `Esc`，或点击视频画面与浏览器边框之间的留白区域。
@@ -100,11 +104,13 @@ Open source means making provenance and changes visible. Please preserve attribu
 
 ### 我们做的界面调整
 
-在沉浸式悬浮播放器中，**原本位于播放器右侧的 3 个 UI 按钮被移动到了左上角**。按钮样式尽量克制、半透明，让它们尽可能融入视频背景，减少对画面内容的遮挡和干扰。左上角的 `Max` 按钮可以自动选择当前视频可用的最高画质。
+在沉浸式悬浮播放器中，**原本位于播放器右侧的 UI 按钮被移动到了左上角**。按钮样式尽量克制、半透明，让它们尽可能融入视频背景，减少对画面内容的遮挡和干扰。当视频包含章节时，左上角还会动态显示紧凑的 `☰ N` 按钮用于展开/收起右侧章节目录。
 
-### 已知问题：首页缩略图预览可能从头重播
+### 悬停预热与首页原生预览说明
 
-鼠标悬停在 YouTube 首页推荐视频封面上时，YouTube 自带的预览视频可能在约 2 秒内从头重播。首页原生预览与脚本的隐藏播放器预加载存在冲突。**当前版本优先保证实际播放页的预加载与悬浮播放器快速起播**，因此暂时接受首页原生预览可能很短或重新开始这一取舍；这不是两个功能都已完美兼容的承诺。具体表现可能随 YouTube 页面实现变化。
+自 `v1.6.0` 起，悬停预热默认设为**仅悬停 `▶` 按钮时预热**（可在油猴菜单 **Open Settings** 中自由切换“仅悬停 `▶` 按钮 / 关闭 / 悬停整个封面”），逛首页看原生小预览时不再被后台预加载打断重播。若手动切回“悬停整个封面”，则仍可能因后台播放器初始化与首页原生预览抢占而出现约 2 秒后重播的取舍。
+
+完整版本更新记录请参阅 [CHANGELOG.md](./CHANGELOG.md)。
 
 ### 安装方法
 

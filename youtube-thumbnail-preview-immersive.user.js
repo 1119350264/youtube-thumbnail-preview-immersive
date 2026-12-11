@@ -10,7 +10,7 @@
 // @namespace    https://github.com/1119350264/youtube-thumbnail-preview-immersive
 // @homepageURL  https://github.com/1119350264/youtube-thumbnail-preview-immersive
 // @supportURL   https://github.com/1119350264/youtube-thumbnail-preview-immersive/issues
-// @version      1.5.1.41
+// @version      1.6.0
 // @contributor  1119350264
 // @license      MIT
 // @author       Star_tanuki07
@@ -98,7 +98,6 @@
       new URLSearchParams(location.search).get("ytcppprewarm") === "1";
     if (_ytcppPreloadOnly) {
       let _ytcppPreloadMuteInterval = null;
-      let _ytcppPreloadActivationPending = false;
       const _ytcppPreloadMuteEvents = [
         "play", "playing", "volumechange", "loadeddata", "canplay", "timeupdate"
       ];
@@ -219,30 +218,10 @@
         _ytcppPreloadVideos.clear();
       };
 
-      const _ytcppFindPreloadVideoDeep = () => {
-        const root = document.querySelector("#movie_player") || document;
-        const found = [];
-        const seen = new Set();
-        const walk = (node) => {
-          if (!node || seen.has(node)) return;
-          seen.add(node);
-          if (node.nodeType === 1) {
-            if (node.localName === "video") found.push(node);
-            if (node.shadowRoot) walk(node.shadowRoot);
-          }
-          if (node.childNodes) Array.from(node.childNodes).forEach(walk);
-        };
-        walk(root);
-        return found.find((v) => v.classList?.contains("html5-main-video") && (v.currentSrc || v.src)) ||
-          found.find((v) => !!(v.currentSrc || v.src)) ||
-          found[0] || null;
-      };
-
       window.addEventListener("message", (event) => {
         if (!_ytcppPreloadOnly ||
             event.source !== window.parent ||
             event.data !== "__YTCPP_ACTIVATE_PRELOAD__") return;
-        _ytcppPreloadActivationPending = true;
         _ytcppPreloadOnly = false;
         _ytcppStopPreloadMuteGuard();
         console.info("[YTCPP prewarm] activation acknowledged; parent now owns seek/audio state");
@@ -661,8 +640,31 @@
         if (data.type === "SET_MAX_QUALITY" || data.type === "OPEN_QUALITY_MENU") {
           _requestHighestQuality();
         }
+        if (data.type === "SEEK_TO" && Number.isFinite(Number(data.value?.seconds))) {
+          const sec = Math.max(0, Number(data.value.seconds));
+          try {
+            if (player && typeof player.seekTo === "function") {
+              player.seekTo(sec, true);
+            } else if (video) {
+              video.currentTime = sec;
+            }
+          } catch (_) {
+            try { if (video) video.currentTime = sec; } catch (_) {}
+          }
+        }
       } catch (err) {}
     });
+
+    document.addEventListener("click", (event) => {
+      const chapterBtn = event.target instanceof Element &&
+        event.target.closest(".ytp-chapter-title, .ytp-chapter-container");
+      if (!chapterBtn) return;
+      event.preventDefault();
+      event.stopPropagation();
+      try {
+        window.parent.postMessage(JSON.stringify({ type: "YTCPP_TOGGLE_CHAPTERS" }), "*");
+      } catch (_) {}
+    }, true);
 
     const _unmuteVideo = () => {
       // Transition overlays broadcast this message to every iframe. A hidden hover
@@ -712,36 +714,6 @@
     if (document.querySelector("video")) _waitForVideo();
     else _videoWatcher.observe(document.body || document.documentElement, { childList: true, subtree: true });
     }
-
-    const protectMenu = (menu) => {
-      if (menu.__ytProtecting) return;
-      menu.__ytProtecting = true;
-
-      const ac = new AbortController();
-      const { signal } = ac;
-      const block = (e) => {
-        if (!menu.contains(e.target)) {
-          e.stopImmediatePropagation();
-          e.stopPropagation();
-        }
-      };
-      const opts = { capture: true, signal };
-      menu.addEventListener("mouseleave",   (e) => e.stopImmediatePropagation(), opts);
-      menu.addEventListener("mouseout",     (e) => e.stopImmediatePropagation(), opts);
-      menu.addEventListener("pointerleave", (e) => e.stopImmediatePropagation(), opts);
-      window.addEventListener("blur",       (e) => e.stopImmediatePropagation(), opts);
-      document.addEventListener("mousedown",  block, opts);
-      document.addEventListener("pointerdown", block, opts);
-
-      const closeWatcher = new MutationObserver(() => {
-        if (menu.style.display === "none" || !menu.isConnected) {
-          ac.abort();
-          menu.__ytProtecting = false;
-          closeWatcher.disconnect();
-        }
-      });
-      closeWatcher.observe(menu, { attributes: true, attributeFilter: ["style"] });
-    };
 
     const handleDialogGuard = () => {
       const dialog = document.querySelector("tp-yt-paper-toast, yt-notification-action-renderer, yt-confirm-dialog-renderer");
@@ -903,16 +875,17 @@
     ytButtonsAlwaysVisible: false,
     ytShowPlayBtn: true,
     ytShowCommentBtn: true,
-    ytOverlayOpacity: 0.85,
-    ytPopupButtonOffset: 56,
-    ytPopupSymbolSize: 24,
-    ytPopupSymbolOpacity: 0.8,
+    ytImmersiveOverlayOpacity: 0.92,
+    ytImmersiveToolbarTop: 2,
+    ytImmersiveToolbarSize: 10,
+    ytImmersiveToolbarOpacity: 0.85,
     ytPlayerSizeIndex: 1,
     yt_comment_api_key: "",
     ytTransitionEnabled: false,
     ytTransitionStyle: "scan",
     ytTransitionDelay: 600,
     ytSponsorBlockEnabled: false,
+    ytPrewarmMode: "button",
   };
 
   const getCfg = (key) => {
@@ -922,6 +895,19 @@
     } catch (e) {
       return DEFAULTS[key];
     }
+  };
+
+  const _ytcppOverlayAlpha = (raw) => {
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.max(0.1, Math.min(1, n)) : 0.92;
+  };
+  const _ytcppToolbarAlpha = (raw) => {
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.max(0.2, Math.min(1, n)) : 0.85;
+  };
+  const _ytcppGetPrewarmMode = () => {
+    const mode = getCfg("ytPrewarmMode");
+    return (mode === "off" || mode === "card" || mode === "button") ? mode : "button";
   };
 
   const LANG_DICT = {
@@ -1637,7 +1623,6 @@
   }
 
   let persistentOverlay = null;
-  let messageListener = null;
   let currentAbortController = null;
   let ytUserInteracting = false;
 
@@ -1670,8 +1655,8 @@
 
   const style = document.createElement("style");
   style.textContent = `
-        ytd-thumbnail, #thumbnail, .yt-preview-container { overflow: visible !important; contain: none !important; z-index: auto; }
-        ytd-rich-item-renderer { overflow: visible !important; }
+        ytd-thumbnail, yt-thumbnail-view-model, .shortsLockupViewModelHostThumbnailContainer, #thumbnail, .yt-preview-container { overflow: visible !important; contain: none !important; z-index: auto; }
+        ytd-rich-item-renderer, yt-lockup-view-model, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2 { overflow: visible !important; }
         .yt-preview-play-btn, .yt-preview-comment-btn {
             position: absolute !important;
             width: ${getCfg("ytThumbButtonSize")}px;
@@ -1703,7 +1688,20 @@
             border: 1px solid rgba(255,255,255,0.3);
         }
         .yt-preview-container:hover .yt-preview-play-btn,
-        .yt-preview-container:hover .yt-preview-comment-btn { opacity: 1 !important; }
+        .yt-preview-container:hover .yt-preview-comment-btn,
+        ytd-rich-item-renderer:hover .yt-preview-play-btn,
+        ytd-rich-item-renderer:hover .yt-preview-comment-btn,
+        yt-lockup-view-model:hover .yt-preview-play-btn,
+        yt-lockup-view-model:hover .yt-preview-comment-btn,
+        ytm-shorts-lockup-view-model:hover .yt-preview-play-btn,
+        ytm-shorts-lockup-view-model:hover .yt-preview-comment-btn,
+        ytm-shorts-lockup-view-model-v2:hover .yt-preview-play-btn,
+        ytm-shorts-lockup-view-model-v2:hover .yt-preview-comment-btn { opacity: 1 !important; }
+        .yt-preview-floating-active > .yt-preview-play-btn,
+        .yt-preview-floating-active > .yt-preview-comment-btn {
+            opacity: 0 !important;
+            pointer-events: none !important;
+        }
         .yt-preview-play-btn:active, .yt-preview-comment-btn:active { transform: scale(0.9); }
         #yt-preview-popup { transition: opacity 0.2s ease; }
         #yt-master-control-panel {
@@ -1732,6 +1730,11 @@
         body.yt-panel-open .yt-preview-play-btn,
         body.yt-panel-open .yt-preview-comment-btn { opacity: 1 !important; }
 
+        html.yt-preview-playing-lock,
+        body.yt-preview-playing {
+            overflow: hidden !important;
+            overscroll-behavior: none !important;
+        }
         body.yt-preview-playing ytd-app {
             pointer-events: none !important;
             user-select: none !important;
@@ -1828,56 +1831,6 @@
             pointer-events: none; user-select: none;
         }
 
-        @keyframes ytDropdownIn {
-            from { opacity: 0; transform: translateX(6px) scale(0.96); }
-            to   { opacity: 1; transform: translateX(0)   scale(1);    }
-        }
-        #yt-ctrl-dropdown {
-
-            background: rgba(18, 18, 18, 0.96);
-            border: 1px solid rgba(255,255,255,0.12);
-            border-radius: 10px;
-            padding: 6px 0;
-            min-width: 110px;
-            box-shadow: 0 8px 28px rgba(0,0,0,0.75);
-            z-index: 2147483649;
-            pointer-events: auto;
-            animation: ytDropdownIn 0.15s cubic-bezier(.25,.8,.25,1) forwards;
-            backdrop-filter: blur(8px);
-            -webkit-backdrop-filter: blur(8px);
-        }
-        #yt-ctrl-dropdown .yt-dd-item {
-            display: flex; align-items: center;
-            padding: 7px 16px;
-            font-size: 13px; font-weight: 500;
-            color: rgba(255,255,255,0.82);
-            cursor: pointer;
-            gap: 8px;
-            transition: background 0.1s, color 0.1s;
-            white-space: nowrap;
-            user-select: none;
-        }
-        #yt-ctrl-dropdown .yt-dd-item:hover {
-            background: rgba(255,255,255,0.1);
-            color: #fff;
-        }
-        #yt-ctrl-dropdown .yt-dd-item.yt-dd-active {
-            color: #3ea6ff;
-            font-weight: 700;
-        }
-        #yt-ctrl-dropdown .yt-dd-item.yt-dd-active::before {
-            content: "✔";
-            font-size: 11px;
-            margin-right: -2px;
-        }
-        #yt-ctrl-dropdown .yt-dd-label {
-            padding: 5px 16px 4px;
-            font-size: 10px; font-weight: 700;
-            color: rgba(255,255,255,0.38);
-            letter-spacing: 0.1em;
-            text-transform: uppercase;
-        }
-
         tp-yt-paper-toast.yt-notification-action-renderer,
         #toast.yt-notification-action-renderer {
             display: none !important;
@@ -1885,20 +1838,141 @@
             visibility: hidden !important;
             pointer-events: none !important;
         }
+
+        #yt-immersive-chapters-panel {
+            background: rgba(18, 20, 26, 0.94);
+            border: 1px solid rgba(255,255,255,0.12);
+            border-radius: 14px;
+            box-shadow: 0 22px 70px rgba(0,0,0,0.58);
+            color: #f5f5f7;
+            display: none;
+            flex-direction: column;
+            overflow: hidden;
+            box-sizing: border-box;
+            overscroll-behavior: contain;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        }
+        #yt-immersive-chapters-panel.ytcpp-chapters-open {
+            display: flex;
+        }
+        #yt-immersive-chapters-panel.ytcpp-chapters-drawer {
+            position: fixed !important;
+            top: 44px !important;
+            right: 12px !important;
+            bottom: 16px !important;
+            width: min(320px, 86vw) !important;
+            height: auto !important;
+            z-index: 2147483649 !important;
+        }
+        #yt-immersive-chapters-panel .ytcpp-ch-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 14px;
+            border-bottom: 1px solid rgba(255,255,255,0.09);
+            font-size: 13px;
+            font-weight: 600;
+            color: #fff;
+            flex-shrink: 0;
+        }
+        #yt-immersive-chapters-panel .ytcpp-ch-close {
+            background: none;
+            border: none;
+            color: rgba(255,255,255,0.62);
+            cursor: pointer;
+            font-size: 14px;
+            padding: 2px 6px;
+            border-radius: 6px;
+            line-height: 1;
+        }
+        #yt-immersive-chapters-panel .ytcpp-ch-close:hover {
+            color: #fff;
+            background: rgba(255,255,255,0.1);
+        }
+        #yt-immersive-chapters-panel .ytcpp-ch-list {
+            flex: 1;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            padding: 6px;
+        }
+        #yt-immersive-chapters-panel .ytcpp-ch-list::-webkit-scrollbar {
+            width: 5px;
+        }
+        #yt-immersive-chapters-panel .ytcpp-ch-list::-webkit-scrollbar-thumb {
+            background: rgba(255,255,255,0.18);
+            border-radius: 999px;
+        }
+        #yt-immersive-chapters-panel .ytcpp-ch-item {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 7px 8px;
+            border-radius: 9px;
+            cursor: pointer;
+            border-left: 3px solid transparent;
+            transition: background 0.14s ease, border-color 0.14s ease;
+        }
+        #yt-immersive-chapters-panel .ytcpp-ch-item:hover {
+            background: rgba(255,255,255,0.08);
+        }
+        #yt-immersive-chapters-panel .ytcpp-ch-item.ytcpp-ch-active {
+            background: rgba(62,166,255,0.14);
+            border-left-color: #3ea6ff;
+        }
+        #yt-immersive-chapters-panel .ytcpp-ch-thumb {
+            width: 72px;
+            height: 40px;
+            border-radius: 6px;
+            object-fit: cover;
+            background: rgba(255,255,255,0.06);
+            flex-shrink: 0;
+        }
+        #yt-immersive-chapters-panel .ytcpp-ch-meta {
+            min-width: 0;
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        #yt-immersive-chapters-panel .ytcpp-ch-title {
+            font-size: 12.5px;
+            line-height: 1.35;
+            color: rgba(255,255,255,0.9);
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+            word-break: break-word;
+        }
+        #yt-immersive-chapters-panel .ytcpp-ch-item.ytcpp-ch-active .ytcpp-ch-title {
+            color: #fff;
+            font-weight: 600;
+        }
+        #yt-immersive-chapters-panel .ytcpp-ch-time {
+            align-self: flex-start;
+            font-size: 11px;
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+            padding: 1px 6px;
+            border-radius: 5px;
+            background: rgba(62,166,255,0.16);
+            color: #6cb8ff;
+        }
     `;
   document.head.appendChild(style);
 
-  const _sfxSize    = Math.max(45, getCfg("ytThumbButtonSize"));
-  const _sfxFont    = Math.max(20, getCfg("ytThumbFontSize"));
-  const _sfxSpacing = getCfg("ytButtonSpacing");
-  const _sfxBtnCSS  = `
+  let _sfxSize    = getCfg("ytThumbButtonSize");
+  let _sfxFont    = getCfg("ytThumbFontSize");
+  let _sfxOpacity = getCfg("ytThumbOpacity");
+  let _sfxSpacing = getCfg("ytButtonSpacing");
+  const _sfxBtnCSS = () => `
     position:fixed; z-index:2147483647;
     width:${_sfxSize}px; height:${_sfxSize}px;
     font-size:${_sfxFont}px;
-    background:rgba(0,0,0,0.78); color:#fff; border-radius:50%;
+    background:rgba(0,0,0,${_sfxOpacity}); color:#fff; border-radius:50%;
     display:none; align-items:center; justify-content:center;
     cursor:pointer; pointer-events:auto;
-    box-shadow:0 2px 10px rgba(0,0,0,0.8);
+    box-shadow:0 2px 8px rgba(0,0,0,0.6);
     transition:transform .12s, background-color .12s;
     user-select:none;
   `;
@@ -1909,77 +1983,160 @@
   _sfComment.id    = "yt-sfx-comment";
   _sfPlay.textContent    = "▶";
   _sfComment.textContent = "💬";
-  _sfPlay.style.cssText    = _sfxBtnCSS;
-  _sfComment.style.cssText = _sfxBtnCSS;
+  _sfPlay.style.cssText    = _sfxBtnCSS();
+  _sfComment.style.cssText = _sfxBtnCSS();
+
+  const _sfxSyncStyle = () => {
+    _sfxSize    = getCfg("ytThumbButtonSize");
+    _sfxFont    = getCfg("ytThumbFontSize");
+    _sfxOpacity = getCfg("ytThumbOpacity");
+    _sfxSpacing = getCfg("ytButtonSpacing");
+    [_sfPlay, _sfComment].forEach((b) => {
+      b.style.width = _sfxSize + "px";
+      b.style.height = _sfxSize + "px";
+      b.style.fontSize = _sfxFont + "px";
+      b.style.backgroundColor = `rgba(0,0,0,${_sfxOpacity})`;
+    });
+  };
 
   const _sfxHover = (b) => {
-    b.addEventListener("mouseenter", () => { b.style.background = "rgba(0,0,0,0.96)"; b.style.transform = "scale(1.12)"; });
-    b.addEventListener("mouseleave", () => { b.style.background = "rgba(0,0,0,0.78)"; b.style.transform = "scale(1)"; });
+    b.addEventListener("mouseenter", () => { b.style.backgroundColor = "rgba(0,0,0,0.96)"; b.style.transform = "scale(1.12)"; });
+    b.addEventListener("mouseleave", () => { b.style.backgroundColor = `rgba(0,0,0,${_sfxOpacity})`; b.style.transform = "scale(1)"; });
   };
   _sfxHover(_sfPlay);
   _sfxHover(_sfComment);
 
-  [_sfPlay, _sfComment].forEach(b => {
-    b.addEventListener("mouseleave", (e) => {
-      if (e.relatedTarget === _sfPlay || e.relatedTarget === _sfComment) return;
-      _sfxHide();
-    });
-  });
-
   document.body.appendChild(_sfPlay);
   document.body.appendChild(_sfComment);
 
+  let _sfxThumbEl = null;
   let _sfxAnchor = null;
+  let _sfxHoverVideoId = null;
+
+  function _sfxPointInThumb(clientX, clientY, thumbEl) {
+    if (!thumbEl || !thumbEl.isConnected || !Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
+    const r = thumbEl.getBoundingClientRect();
+    if (r.width < 10 || r.height < 10) return false;
+    return clientX >= r.left - 2 && clientX <= r.right + 2 &&
+      clientY >= r.top - 2 && clientY <= r.bottom + 2;
+  }
+
+  function _sfxPositionButtons(thumbEl) {
+    if (!thumbEl || !thumbEl.isConnected) return;
+    const r = thumbEl.getBoundingClientRect();
+    if (r.width < 10 || r.height < 10) return;
+    const showPlay = getCfg("ytShowPlayBtn");
+    const showComment = getCfg("ytShowCommentBtn");
+    let idx = 0;
+    const nextLeft = () => r.left + 8 + idx++ * (_sfxSize + _sfxSpacing);
+    if (showPlay) {
+      _sfPlay.style.top = (r.top + 8) + "px";
+      _sfPlay.style.left = nextLeft() + "px";
+      _sfPlay.style.display = "flex";
+    } else {
+      _sfPlay.style.display = "none";
+    }
+    if (showComment) {
+      _sfComment.style.top = (r.top + 8) + "px";
+      _sfComment.style.left = nextLeft() + "px";
+      _sfComment.style.display = "flex";
+    } else {
+      _sfComment.style.display = "none";
+    }
+  }
 
   _sfPlay.addEventListener("mouseenter", () => {
-    if (_sfxAnchor) {
-      const vid = getID(_sfxAnchor.href);
-      _sfPlay._ytcppPrewarmHoverVideoId = vid;
-      if (vid) _ytcppScheduleHoverPrewarm(vid, isShorts(_sfxAnchor.href), _sfPlay);
+    const liveAnchor = _sfxThumbEl?._sfxAnchor || _sfxAnchor;
+    if (liveAnchor) {
+      const vid = getID(liveAnchor.href);
+      if (vid) _ytcppScheduleHoverPrewarm(vid, isShorts(liveAnchor.href), _sfPlay, "button");
     }
   });
   _sfPlay.addEventListener("mouseleave", () => {
-    const vid = _sfPlay._ytcppPrewarmHoverVideoId;
-    _sfPlay._ytcppPrewarmHoverVideoId = null;
-    if (vid) _ytcppSchedulePrewarmExpiry(vid);
+    if (_ytcppGetPrewarmMode() === "button" && _ytcppHoverPrewarmTimer) {
+      clearTimeout(_ytcppHoverPrewarmTimer);
+      _ytcppHoverPrewarmTimer = null;
+      _ytcppHoverPrewarmToken++;
+    }
   });
   _sfPlay.onclick = (e) => {
+    e.preventDefault();
     e.stopPropagation();
-    if (!_sfxAnchor) return;
-    const vid = getID(_sfxAnchor.href);
+    const liveAnchor = _sfxThumbEl?._sfxAnchor || _sfxAnchor;
+    if (!liveAnchor) return;
+    const vid = getID(liveAnchor.href);
     if (!vid) return;
-    const shorts = isShorts(_sfxAnchor.href);
+    const shorts = isShorts(liveAnchor.href);
+    _sfxHide(false);
     const clickOverlay = _ytcppPreparePrewarmForClick(vid, shorts);
     showImmersivePlayer(clickOverlay, vid, shorts);
     _ytcppPromotePrewarmFromUserClick(clickOverlay, vid);
   };
   _sfComment.onclick = (e) => {
+    e.preventDefault();
     e.stopPropagation();
-    if (!_sfxAnchor) return;
-    const vid = getID(_sfxAnchor.href);
-    if (vid) showComments(vid, isShorts(_sfxAnchor.href));
+    const liveAnchor = _sfxThumbEl?._sfxAnchor || _sfxAnchor;
+    if (!liveAnchor) return;
+    const vid = getID(liveAnchor.href);
+    if (!vid) return;
+    const shorts = isShorts(liveAnchor.href);
+    _sfxHide(false);
+    showComments(vid, shorts);
   };
 
   function _sfxShow(thumbEl, anchor) {
+    if (_ytcppIsOverlayVisible(persistentOverlay)) {
+      _sfxHide(false);
+      return;
+    }
+    if (!thumbEl || !thumbEl.isConnected || !anchor || !getID(anchor.href)) return;
+    if (_sfxThumbEl && _sfxThumbEl !== thumbEl) {
+      _sfxThumbEl.classList.remove("yt-preview-floating-active");
+    }
+    _sfxThumbEl = thumbEl;
     _sfxAnchor = anchor;
-    const r = thumbEl.getBoundingClientRect();
-    _sfPlay.style.top    = (r.top  + 8) + "px";
-    _sfPlay.style.left   = (r.left + 8) + "px";
-    _sfComment.style.top  = (r.top  + 8) + "px";
-    _sfComment.style.left = (r.left + 8 + _sfxSize + _sfxSpacing) + "px";
-    _sfPlay.style.display    = "flex";
-    _sfComment.style.display = "flex";
+    _sfxHoverVideoId = getID(anchor.href);
+    thumbEl.classList.add("yt-preview-floating-active");
+    _sfxPositionButtons(thumbEl);
   }
 
-  function _sfxHide() {
+  function _sfxHide(scheduleExpiry = false) {
     _sfPlay.style.display    = "none";
     _sfComment.style.display = "none";
+    if (_sfxThumbEl) {
+      _sfxThumbEl.classList.remove("yt-preview-floating-active");
+    }
+    const vid = _sfxHoverVideoId;
+    _sfxThumbEl = null;
     _sfxAnchor = null;
+    _sfxHoverVideoId = null;
+    if (scheduleExpiry && vid) {
+      _ytcppSchedulePrewarmExpiry(vid);
+    }
   }
 
+  CleanupManager.addListener(document, "mousemove", (e) => {
+    if (!_sfxThumbEl) return;
+    if (_ytcppIsOverlayVisible(persistentOverlay) || !_sfxThumbEl.isConnected) {
+      _sfxHide(false);
+      return;
+    }
+    if (e.target === _sfPlay || e.target === _sfComment ||
+        _sfPlay.contains(e.target) || _sfComment.contains(e.target)) {
+      return;
+    }
+    if (_sfxPointInThumb(e.clientX, e.clientY, _sfxThumbEl)) {
+      _sfxPositionButtons(_sfxThumbEl);
+      return;
+    }
+    _sfxHide(true);
+  }, { passive: true });
+  CleanupManager.addListener(document, "mouseleave", () => _sfxHide(true));
+  CleanupManager.addListener(window, "blur", () => _sfxHide(false));
+  CleanupManager.addListener(window, "resize", () => _sfxHide(false), { passive: true });
+
   function _applySearchForce() {
-    const onSearch = window.location.pathname === "/results";
-    if (!onSearch) _sfxHide();
+    _sfxHide(false);
   }
 
   _applySearchForce();
@@ -1994,12 +2151,26 @@
   function addButtons(container, anchor) {
     container._sfxAnchor = anchor;
     _ytcppBindThumbnailPrewarm(container);
+    if (!container._ytcppSfxEnterBound) {
+      container._ytcppSfxEnterBound = true;
+      container.addEventListener("mouseenter", () => {
+        const liveAnchor = container._sfxAnchor;
+        if (liveAnchor && getID(liveAnchor.href)) {
+          _sfxShow(container, liveAnchor);
+        }
+      });
+    }
 
-    if (container.dataset.previewReady) {
+    const showPlay    = getCfg("ytShowPlayBtn");
+    const showComment = getCfg("ytShowCommentBtn");
+    const hasPlay = !showPlay || !!container.querySelector(":scope > .yt-preview-play-btn");
+    const hasComment = !showComment || !!container.querySelector(":scope > .yt-preview-comment-btn");
+
+    if (container.dataset.previewReady && hasPlay && hasComment) {
       const realTimeVid = getID(anchor.href);
       if (realTimeVid && container.dataset.lastVid !== realTimeVid) {
         container.dataset.lastVid = realTimeVid;
-        const pBtn = container.querySelector(".yt-preview-play-btn");
+        const pBtn = container.querySelector(":scope > .yt-preview-play-btn");
         if (pBtn) {
           pBtn.classList.remove("ready", "progressing", "loading");
           pBtn.textContent = "▶";
@@ -2008,12 +2179,17 @@
       return;
     }
 
+    container.querySelectorAll(":scope > .yt-preview-play-btn, :scope > .yt-preview-comment-btn").forEach((n) => n.remove());
+
     container.dataset.previewReady = "1";
     container.classList.add("yt-preview-container");
-    container.style.position = "relative";
-
-    const showPlay    = getCfg("ytShowPlayBtn");
-    const showComment = getCfg("ytShowCommentBtn");
+    try {
+      if (getComputedStyle(container).position === "static") {
+        container.style.position = "relative";
+      }
+    } catch (_) {
+      if (!container.style.position) container.style.position = "relative";
+    }
 
     const playBtn = showPlay ? document.createElement("div") : null;
     if (playBtn) {
@@ -2040,7 +2216,7 @@
       playBtn.addEventListener("mouseenter", () => {
         const liveAnchor = container._sfxAnchor;
         const vid = getID(liveAnchor?.href);
-        if (vid) _ytcppScheduleHoverPrewarm(vid, isShorts(liveAnchor.href), playBtn);
+        if (vid) _ytcppScheduleHoverPrewarm(vid, isShorts(liveAnchor.href), playBtn, "button");
       });
       playBtn.onclick = (e) => {
         e.preventDefault();
@@ -2101,6 +2277,7 @@
   let _ytcppHoverPrewarmToken = 0;
   let _ytcppHoverPrewarmCandidate = null;
   const YTCPP_HOVER_PREWARM_DELAY_MS = 180;
+  const YTCPP_BUTTON_PREWARM_DELAY_MS = 60;
   // Discard muted background playback shortly after the pointer leaves; never expire during dwell.
   const YTCPP_HOVER_PREWARM_IDLE_MS = 3500;
 
@@ -2290,9 +2467,14 @@
 
   function _ytcppBeginHoverPrewarm(videoId, shorts) {
     if (!videoId) return;
+    if (_ytcppGetPrewarmMode() === "off") return;
     if (persistentOverlay && _ytcppIsOverlayVisible(persistentOverlay)) return;
 
     const overlay = persistentOverlay || (persistentOverlay = createPlayer(videoId, shorts));
+    if (overlay?._ytcppHideBlankTimer) {
+      clearTimeout(overlay._ytcppHideBlankTimer);
+      overlay._ytcppHideBlankTimer = null;
+    }
     const iframe = overlay && overlay.querySelector("iframe");
     if (!iframe || _ytcppIsOverlayVisible(overlay)) return;
 
@@ -2344,14 +2526,15 @@
     if (!container._ytcppPrewarmEnterBound) {
       container._ytcppPrewarmEnterBound = true;
       container.addEventListener("mouseenter", () => {
+        if (_ytcppGetPrewarmMode() !== "card") return;
         const liveAnchor = container._sfxAnchor;
         const videoId = getID(liveAnchor?.href);
-        if (videoId) _ytcppScheduleHoverPrewarm(videoId, isShorts(liveAnchor.href), container);
+        if (videoId) _ytcppScheduleHoverPrewarm(videoId, isShorts(liveAnchor.href), container, "card");
       });
     }
 
     const root = container.closest(
-      "ytd-rich-item-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-compact-video-renderer"
+      "ytd-rich-item-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-compact-video-renderer, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer, ytd-reel-item-renderer, ytd-rich-grid-slim-media, yt-lockup-view-model, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2"
     ) || container;
     if (container._ytcppPrewarmHoverRoot === root) return;
 
@@ -2378,18 +2561,22 @@
     container._ytcppPrewarmLeaveHandler = onCardLeave;
   }
 
-  function _ytcppScheduleHoverPrewarm(videoId, shorts, button) {
+  function _ytcppScheduleHoverPrewarm(videoId, shorts, button, source = "button") {
     if (!videoId || !button) return;
+    const mode = _ytcppGetPrewarmMode();
+    if (mode === "off") return;
+    if (source === "card" && mode !== "card") return;
     if (_ytcppHoverPrewarmTimer) clearTimeout(_ytcppHoverPrewarmTimer);
     if (_ytcppHoverPrewarmResetTimer) clearTimeout(_ytcppHoverPrewarmResetTimer);
     _ytcppHoverPrewarmResetTimer = null;
     _ytcppHoverPrewarmCandidate = { videoId, shorts, button };
     const token = ++_ytcppHoverPrewarmToken;
+    const delay = source === "button" ? YTCPP_BUTTON_PREWARM_DELAY_MS : YTCPP_HOVER_PREWARM_DELAY_MS;
     _ytcppHoverPrewarmTimer = setTimeout(() => {
       _ytcppHoverPrewarmTimer = null;
       if (token !== _ytcppHoverPrewarmToken || !button.isConnected) return;
       _ytcppBeginHoverPrewarm(videoId, shorts);
-    }, YTCPP_HOVER_PREWARM_DELAY_MS);
+    }, delay);
   }
 
   function _ytcppSchedulePrewarmExpiry(videoId) {
@@ -2433,6 +2620,12 @@
     _ytcppCancelHoverPrewarmTimersOnClick();
     const overlay = persistentOverlay || (persistentOverlay = createPlayer(videoId, shorts));
     const iframe = overlay?.querySelector("iframe");
+    if (_ytcppGetPrewarmMode() === "off") {
+      _ytcppClearPrewarmMuteGuard(overlay);
+      overlay._ytcppPreloadVideoId = null;
+      overlay._ytcppPreloadStartedAt = null;
+      return overlay;
+    }
     let matchingPrewarmUrl = false;
     try {
       const url = new URL(iframe?.src || "");
@@ -2449,9 +2642,11 @@
       return overlay;
     }
 
-    console.info("[YTCPP prewarm] no matching prewarm at click; starting one now", videoId);
-    _ytcppBeginHoverPrewarm(videoId, shorts);
-    return persistentOverlay;
+    _ytcppClearPrewarmMuteGuard(overlay);
+    overlay._ytcppPreloadVideoId = null;
+    overlay._ytcppPreloadStartedAt = null;
+    console.info("[YTCPP prewarm] no matching prewarm at click; opening directly", videoId);
+    return overlay;
   }
 
 
@@ -2472,69 +2667,163 @@
     return found;
   }
 
+  function _ytcppRestoreTimeline(state) {
+    if (!state) return;
+    if (state.bars) {
+      state.bars.forEach((orig, bar) => {
+        try {
+          if (orig.transform) bar.style.setProperty("transform", orig.transform, orig.transformPriority);
+          else bar.style.removeProperty("transform");
+          if (orig.origin) bar.style.setProperty("transform-origin", orig.origin, orig.originPriority);
+          else bar.style.removeProperty("transform-origin");
+        } catch (_) {}
+      });
+      state.bars.clear();
+    }
+    if (state.scrubberModified && state.scrubber) {
+      try {
+        if (state.originalScrubberTransform) {
+          state.scrubber.style.setProperty("transform", state.originalScrubberTransform, state.originalScrubberTransformPriority);
+        } else {
+          state.scrubber.style.removeProperty("transform");
+        }
+      } catch (_) {}
+      state.scrubberModified = false;
+    }
+  }
+
   // Some reused Shorts documents keep playing after promotion but stop refreshing
-  // their native timeline UI. Nudge the media element's own timeupdate listeners
-  // while playback advances; this does not seek, change volume, or touch the video clock.
+  // their native timeline UI. Keep the red chapter fill segments, scrubber dot, and
+  // elapsed-time clock aligned to the actual media clock with cached DOM references.
   function _ytcppStartProgressRefresh(overlay, iframe) {
     if (!overlay || !iframe) return;
     _ytcppStopProgressRefresh(overlay);
     const state = {
-      timer: null, doc: null, video: null, playProgress: null, scrubber: null,
-      originalTransform: null, originalTransformPriority: "",
-      originalTransformOrigin: null, originalTransformOriginPriority: "",
-      originalScrubberTransform: null, originalScrubberTransformPriority: ""
+      timer: null,
+      doc: null,
+      playerRoot: null,
+      video: null,
+      track: null,
+      scrubber: null,
+      timeLabel: null,
+      bars: new Map(),
+      originalScrubberTransform: null,
+      originalScrubberTransformPriority: "",
+      scrubberModified: false,
     };
     overlay._ytcppProgressBarState = state;
-    const restoreBar = () => {
-      const bar = state.playProgress;
-      if (bar) {
-        try {
-          if (state.originalTransform) bar.style.setProperty("transform", state.originalTransform, state.originalTransformPriority);
-          else bar.style.removeProperty("transform");
-          if (state.originalTransformOrigin) bar.style.setProperty("transform-origin", state.originalTransformOrigin, state.originalTransformOriginPriority);
-          else bar.style.removeProperty("transform-origin");
-        } catch (_) {}
-      }
-      const scrubber = state.scrubber;
-      if (scrubber) {
-        try {
-          if (state.originalScrubberTransform) scrubber.style.setProperty("transform", state.originalScrubberTransform, state.originalScrubberTransformPriority);
-          else scrubber.style.removeProperty("transform");
-        } catch (_) {}
-      }
-      state.playProgress = null;
-      state.scrubber = null;
-    };
+
     const tick = () => {
       if (!_ytcppIsOverlayVisible(overlay) || !iframe.isConnected) { _ytcppStopProgressRefresh(overlay); return; }
       let doc = null;
       try { doc = iframe.contentDocument; } catch (_) {}
       if (!doc) return;
-      if (state.doc !== doc || !state.video?.isConnected) {
+
+      if (state.doc !== doc || !state.playerRoot?.isConnected) {
+        _ytcppRestoreTimeline(state);
         state.doc = doc;
-        state.video = _ytcppFindInFrameDeep(doc, "video.html5-main-video") || _ytcppFindInFrameDeep(doc, "video");
+        state.playerRoot = doc.getElementById("movie_player") || _ytcppFindInFrameDeep(doc, "#movie_player") || doc;
+        state.video = null;
+        state.track = null;
+        state.scrubber = null;
+        state.timeLabel = null;
+      }
+      const root = state.playerRoot || doc;
+      if (!state.video?.isConnected) {
+        state.video = root.querySelector("video.html5-main-video") ||
+          root.querySelector("video") ||
+          _ytcppFindInFrameDeep(doc, "video.html5-main-video") ||
+          _ytcppFindInFrameDeep(doc, "video");
       }
       const video = state.video;
       if (!video || !Number.isFinite(video.currentTime) || !Number.isFinite(video.duration) || video.duration <= 0) return;
-      const bar = _ytcppFindInFrameDeep(doc, ".ytp-play-progress");
-      if (!bar) return;
-      if (state.playProgress !== bar) {
-        restoreBar();
-        state.playProgress = bar;
-        state.originalTransform = bar.style.getPropertyValue("transform");
-        state.originalTransformPriority = bar.style.getPropertyPriority("transform");
-        state.originalTransformOrigin = bar.style.getPropertyValue("transform-origin");
-        state.originalTransformOriginPriority = bar.style.getPropertyPriority("transform-origin");
-      }
-      const ratio = Math.max(0, Math.min(1, video.currentTime / video.duration));
-      try {
-        bar.style.setProperty("transform-origin", "left center", "important");
-        bar.style.setProperty("transform", "scaleX(" + ratio + ")", "important");
-      } catch (_) {}
 
-      // YouTube's elapsed-time label is a third independent UI element. Keep it
-      // driven by the same media clock so it cannot remain stuck at the preload time.
-      const timeLabel = _ytcppFindInFrameDeep(doc, ".ytp-time-current");
+      if (!state.track?.isConnected) {
+        state.track = root.querySelector(".ytp-progress-bar") || _ytcppFindInFrameDeep(doc, ".ytp-progress-bar");
+      }
+      const track = state.track;
+      if (!track) return;
+
+      const isDragging = track.classList.contains("ytp-drag") ||
+        !!track.closest(".ytp-progress-bar-container.ytp-drag") ||
+        !!track.closest(".ytp-progress-bar.ytp-drag");
+      if (isDragging) {
+        _ytcppRestoreTimeline(state);
+        return;
+      }
+
+      if (!state.scrubber?.isConnected || !track.contains(state.scrubber)) {
+        if (state.scrubberModified && state.scrubber) {
+          try {
+            if (state.originalScrubberTransform) {
+              state.scrubber.style.setProperty("transform", state.originalScrubberTransform, state.originalScrubberTransformPriority);
+            } else {
+              state.scrubber.style.removeProperty("transform");
+            }
+          } catch (_) {}
+        }
+        state.scrubberModified = false;
+        state.scrubber = track.querySelector(".ytp-scrubber-container") || root.querySelector(".ytp-scrubber-container");
+      }
+
+      const trackRect = track.getBoundingClientRect();
+      if (!Number.isFinite(trackRect.width) || trackRect.width <= 0) return;
+
+      const ratio = Math.max(0, Math.min(1, video.currentTime / video.duration));
+      const playPx = ratio * trackRect.width;
+
+      const rawBars = track.querySelectorAll(".ytp-play-progress");
+      const bars = rawBars.length ? Array.from(rawBars) : Array.from(root.querySelectorAll(".ytp-play-progress"));
+      const barSet = new Set(bars);
+      for (const [oldBar, orig] of state.bars.entries()) {
+        if (!oldBar.isConnected || !barSet.has(oldBar)) {
+          try {
+            if (orig.transform) oldBar.style.setProperty("transform", orig.transform, orig.transformPriority);
+            else oldBar.style.removeProperty("transform");
+            if (orig.origin) oldBar.style.setProperty("transform-origin", orig.origin, orig.originPriority);
+            else oldBar.style.removeProperty("transform-origin");
+          } catch (_) {}
+          state.bars.delete(oldBar);
+        }
+      }
+
+      for (const bar of bars) {
+        if (!state.bars.has(bar)) {
+          state.bars.set(bar, {
+            transform: bar.style.getPropertyValue("transform"),
+            transformPriority: bar.style.getPropertyPriority("transform"),
+            origin: bar.style.getPropertyValue("transform-origin"),
+            originPriority: bar.style.getPropertyPriority("transform-origin"),
+          });
+        }
+        // Measure the unscaled chapter wrapper (.ytp-progress-list) rather than the scaled bar itself.
+        const segBox = bar.parentElement || bar;
+        const segRect = segBox.getBoundingClientRect();
+        if (!Number.isFinite(segRect.width) || segRect.width <= 0) continue;
+        const segLeft = segRect.left - trackRect.left;
+        const segRatio = Math.max(0, Math.min(1, (playPx - segLeft) / segRect.width));
+        try {
+          bar.style.setProperty("transform-origin", "left center", "important");
+          bar.style.setProperty("transform", "scaleX(" + segRatio + ")", "important");
+        } catch (_) {}
+      }
+
+      const scrubber = state.scrubber;
+      if (scrubber) {
+        if (!state.scrubberModified) {
+          state.originalScrubberTransform = scrubber.style.getPropertyValue("transform");
+          state.originalScrubberTransformPriority = scrubber.style.getPropertyPriority("transform");
+          state.scrubberModified = true;
+        }
+        try {
+          scrubber.style.setProperty("transform", "translateX(" + playPx + "px)", "important");
+        } catch (_) {}
+      }
+
+      if (!state.timeLabel?.isConnected) {
+        state.timeLabel = root.querySelector(".ytp-time-current") || _ytcppFindInFrameDeep(doc, ".ytp-time-current");
+      }
+      const timeLabel = state.timeLabel;
       if (timeLabel) {
         const elapsed = Math.max(0, Math.floor(video.currentTime));
         const total = Math.max(0, Math.floor(video.duration));
@@ -2549,33 +2838,8 @@
         const timeText = formatClock(elapsed);
         if (timeLabel.textContent !== timeText) timeLabel.textContent = timeText;
       }
-
-      // The red fill and the round scrubber are separate YouTube elements.
-      // Update the scrubber coordinate from the same media-clock ratio.
-      const track = _ytcppFindInFrameDeep(doc, ".ytp-progress-bar");
-      const scrubber = _ytcppFindInFrameDeep(doc, ".ytp-scrubber-container");
-      const isDragging = !!track && (track.classList.contains("ytp-drag") || !!track.closest(".ytp-progress-bar-container.ytp-drag") || !!track.closest(".ytp-progress-bar.ytp-drag"));
-      if (track && scrubber && !isDragging) {
-        if (state.scrubber !== scrubber) {
-          restoreBar();
-          state.playProgress = bar;
-          state.originalTransform = bar.style.getPropertyValue("transform");
-          state.originalTransformPriority = bar.style.getPropertyPriority("transform");
-          state.originalTransformOrigin = bar.style.getPropertyValue("transform-origin");
-          state.originalTransformOriginPriority = bar.style.getPropertyPriority("transform-origin");
-          state.scrubber = scrubber;
-          state.originalScrubberTransform = scrubber.style.getPropertyValue("transform");
-          state.originalScrubberTransformPriority = scrubber.style.getPropertyPriority("transform");
-          bar.style.setProperty("transform-origin", "left center", "important");
-          bar.style.setProperty("transform", "scaleX(" + ratio + ")", "important");
-        }
-        const trackWidth = track.getBoundingClientRect().width;
-        if (Number.isFinite(trackWidth) && trackWidth > 0) {
-          try { scrubber.style.setProperty("transform", "translateX(" + (ratio * trackWidth) + "px)", "important"); } catch (_) {}
-        }
-      }
     };
-    state.timer = window.setInterval(tick, 33);
+    state.timer = window.setInterval(tick, 66);
     tick();
     overlay._ytcppProgressSyncTimer = state.timer;
   }
@@ -2584,24 +2848,7 @@
     if (!overlay) return;
     const state = overlay._ytcppProgressBarState;
     if (state?.timer) clearInterval(state.timer);
-    if (state) {
-      const bar = state.playProgress;
-      if (bar) {
-        try {
-          if (state.originalTransform) bar.style.setProperty("transform", state.originalTransform, state.originalTransformPriority);
-          else bar.style.removeProperty("transform");
-          if (state.originalTransformOrigin) bar.style.setProperty("transform-origin", state.originalTransformOrigin, state.originalTransformOriginPriority);
-          else bar.style.removeProperty("transform-origin");
-        } catch (_) {}
-      }
-      const scrubber = state.scrubber;
-      if (scrubber) {
-        try {
-          if (state.originalScrubberTransform) scrubber.style.setProperty("transform", state.originalScrubberTransform, state.originalScrubberTransformPriority);
-          else scrubber.style.removeProperty("transform");
-        } catch (_) {}
-      }
-    }
+    _ytcppRestoreTimeline(state);
     overlay._ytcppProgressSyncTimer = null;
     overlay._ytcppProgressBarState = null;
   }
@@ -2676,8 +2923,20 @@
         "currentTime:", video?.currentTime, "readyState:", video?.readyState);
     };
 
+    const isMutedNow = (objs) => {
+      try { if (typeof objs?.player?.isMuted === "function") return !!objs.player.isMuted(); } catch (_) {}
+      try { if (objs?.video) return !!(objs.video.muted || objs.video.volume === 0); } catch (_) {}
+      return false;
+    };
+
     const clickNativeMuteSequence = (objects) => {
       if (!current() || state.secondMuteClickDone) return;
+      if (!isMutedNow(objects)) {
+        state.firstMuteClickDone = true;
+        state.secondMuteClickDone = true;
+        forceAudio(objects, "already-unmuted");
+        return;
+      }
       const muteButton = objects?.muteButton || _ytcppFindInFrameDeep(iframe.contentDocument, ".ytp-mute-button");
       if (!muteButton) return;
       if (!state.firstMuteClickDone) {
@@ -2688,15 +2947,19 @@
           console.info("[YTCPP prewarm] direct native mute click 1");
         } catch (_) {}
         state.secondClickTimer = setTimeout(() => {
+          state.secondClickTimer = null;
           if (!current() || state.secondMuteClickDone) return;
           const refreshed = getObjects();
-          const secondButton = refreshed?.muteButton || muteButton;
-          try {
-            secondButton.click();
-            state.secondMuteClickDone = true;
-            console.info("[YTCPP prewarm] direct native mute click 2");
-          } catch (_) {}
-          forceAudio(refreshed || objects, "after-native-double-toggle");
+          const latest = refreshed || objects;
+          if (isMutedNow(latest)) {
+            const secondButton = refreshed?.muteButton || muteButton;
+            try {
+              secondButton.click();
+              console.info("[YTCPP prewarm] direct native mute click 2");
+            } catch (_) {}
+          }
+          state.secondMuteClickDone = true;
+          forceAudio(latest, "after-native-mute-sync");
         }, 130);
       }
     };
@@ -2792,6 +3055,215 @@
         cb([]);
       },
     });
+  }
+
+  const _chaptersCache = new Map();
+
+  function _ytcppFormatChapterTime(seconds) {
+    const total = Math.max(0, Math.floor(Number(seconds) || 0));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h > 0) return h + ":" + String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+    return m + ":" + String(s).padStart(2, "0");
+  }
+
+  function _ytcppParseTimeTextToSeconds(text) {
+    if (!text || typeof text !== "string") return NaN;
+    const match = text.trim().match(/^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})$/);
+    if (!match) return NaN;
+    const h = match[1] ? Number(match[1]) : 0;
+    const m = Number(match[2]);
+    const s = Number(match[3]);
+    if (m >= 60 || s >= 60) return NaN;
+    return h * 3600 + m * 60 + s;
+  }
+
+  function _ytcppReadText(obj) {
+    if (!obj) return "";
+    if (typeof obj === "string") return obj.trim();
+    if (typeof obj.simpleText === "string") return obj.simpleText.trim();
+    if (Array.isArray(obj.runs)) return obj.runs.map((r) => r?.text || "").join("").trim();
+    return "";
+  }
+
+  function _ytcppExtractJsonAfterMarker(text, markers) {
+    if (!text || typeof text !== "string") return null;
+    for (const marker of markers) {
+      const idx = text.indexOf(marker);
+      if (idx === -1) continue;
+      const start = text.indexOf("{", idx + marker.length);
+      if (start === -1) continue;
+      let depth = 0;
+      let inString = false;
+      let escaped = false;
+      for (let i = start; i < text.length; i++) {
+        const ch = text[i];
+        if (inString) {
+          if (escaped) escaped = false;
+          else if (ch === "\\") escaped = true;
+          else if (ch === "\"") inString = false;
+          continue;
+        }
+        if (ch === "\"") { inString = true; continue; }
+        if (ch === "{") depth++;
+        else if (ch === "}") {
+          depth--;
+          if (depth === 0) {
+            try { return JSON.parse(text.slice(start, i + 1)); }
+            catch (_) { break; }
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  function _ytcppNormalizeChapters(list) {
+    const seen = new Set();
+    return list
+      .filter((c) => c && Number.isFinite(c.startSeconds) && c.startSeconds >= 0 && c.title)
+      .sort((a, b) => a.startSeconds - b.startSeconds)
+      .filter((c) => {
+        const key = Math.floor(c.startSeconds);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+  }
+
+  function _ytcppExtractChaptersFromInitialData(data) {
+    if (!data || typeof data !== "object") return [];
+    const seen = new WeakSet();
+    const stack = [data];
+    let listRendererChapters = [];
+    let markersMapChapters = [];
+
+    while (stack.length) {
+      const node = stack.pop();
+      if (!node || typeof node !== "object" || seen.has(node)) continue;
+      seen.add(node);
+
+      if (!listRendererChapters.length && Array.isArray(node.macroMarkersListRenderer?.contents)) {
+        const items = [];
+        for (const item of node.macroMarkersListRenderer.contents) {
+          const r = item?.macroMarkersListItemRenderer;
+          if (!r) continue;
+          const title = _ytcppReadText(r.title);
+          const timeTextRaw = _ytcppReadText(r.timeDescription);
+          let sec = Number(r.onTap?.watchEndpoint?.startTimeSeconds);
+          if (!Number.isFinite(sec)) sec = _ytcppParseTimeTextToSeconds(timeTextRaw);
+          if (!Number.isFinite(sec) || !title) continue;
+          const thumbs = r.thumbnail?.thumbnails;
+          const thumbUrl = Array.isArray(thumbs) && thumbs.length ? (thumbs[thumbs.length - 1]?.url || "") : "";
+          items.push({
+            title,
+            startSeconds: Math.max(0, Math.floor(sec)),
+            timeText: timeTextRaw || _ytcppFormatChapterTime(sec),
+            thumbUrl,
+          });
+        }
+        listRendererChapters = _ytcppNormalizeChapters(items);
+      }
+
+      if (!markersMapChapters.length && Array.isArray(node.multiMarkersPlayerBarRenderer?.markersMap)) {
+        const map = node.multiMarkersPlayerBarRenderer.markersMap;
+        const picked = map.find((m) => m?.key === "DESCRIPTION_CHAPTERS") ||
+          map.find((m) => m?.key === "AUTO_CHAPTERS") ||
+          map.find((m) => Array.isArray(m?.value?.chapters) && m.value.chapters.length);
+        if (Array.isArray(picked?.value?.chapters)) {
+          const items = [];
+          for (const entry of picked.value.chapters) {
+            const c = entry?.chapterRenderer;
+            if (!c) continue;
+            const title = _ytcppReadText(c.title);
+            const ms = Number(c.timeRangeStartMillis);
+            if (!Number.isFinite(ms) || !title) continue;
+            const sec = Math.max(0, Math.floor(ms / 1000));
+            const thumbs = c.thumbnail?.thumbnails;
+            const thumbUrl = Array.isArray(thumbs) && thumbs.length ? (thumbs[thumbs.length - 1]?.url || "") : "";
+            items.push({
+              title,
+              startSeconds: sec,
+              timeText: _ytcppFormatChapterTime(sec),
+              thumbUrl,
+            });
+          }
+          markersMapChapters = _ytcppNormalizeChapters(items);
+        }
+      }
+
+      if (listRendererChapters.length >= 2) break;
+      if (Array.isArray(node)) {
+        for (let i = node.length - 1; i >= 0; i--) {
+          if (node[i] && typeof node[i] === "object") stack.push(node[i]);
+        }
+      } else {
+        for (const v of Object.values(node)) {
+          if (v && typeof v === "object") stack.push(v);
+        }
+      }
+    }
+
+    if (listRendererChapters.length >= 2) return listRendererChapters;
+    if (markersMapChapters.length >= 2) return markersMapChapters;
+    return [];
+  }
+
+  function _ytcppParseDescriptionChapters(desc) {
+    if (!desc || typeof desc !== "string") return [];
+    const lines = desc.split(/\r?\n/);
+    const parsed = [];
+    const lineRe = /^\s*(?:[\d.)•\-–—\[]*\s*)?((?:\d{1,2}:)?\d{1,2}:\d{2})\s*[-–—:|•\]\s]*\s+(.+?)\s*$/;
+    for (const line of lines) {
+      const m = line.match(lineRe);
+      if (!m) continue;
+      const sec = _ytcppParseTimeTextToSeconds(m[1]);
+      const title = m[2].replace(/^[\s\-–—:|•]+/, "").trim();
+      if (!Number.isFinite(sec) || !title) continue;
+      parsed.push({
+        title,
+        startSeconds: sec,
+        timeText: _ytcppFormatChapterTime(sec),
+        thumbUrl: "",
+      });
+    }
+    if (parsed.length < 2 || parsed[0].startSeconds > 5) return [];
+    for (let i = 1; i < parsed.length; i++) {
+      if (parsed[i].startSeconds <= parsed[i - 1].startSeconds) return [];
+    }
+    return parsed;
+  }
+
+  async function fetchVideoChapters(videoId, signal) {
+    if (!videoId) return [];
+    if (_chaptersCache.has(videoId)) {
+      return _chaptersCache.get(videoId).map((c) => ({ ...c }));
+    }
+    const res = await fetch("https://www.youtube.com/watch?v=" + encodeURIComponent(videoId), {
+      credentials: "same-origin",
+      signal,
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    if (signal?.aborted) return [];
+
+    const initialData = _ytcppExtractJsonAfterMarker(html, [
+      "var ytInitialData = ",
+      'window["ytInitialData"] = ',
+      "ytInitialData = ",
+    ]);
+    let chapters = _ytcppExtractChaptersFromInitialData(initialData);
+    if (!chapters.length) {
+      const playerResp = _ytcppExtractJsonAfterMarker(html, [
+        "var ytInitialPlayerResponse = ",
+        "ytInitialPlayerResponse = ",
+      ]);
+      const desc = playerResp?.videoDetails?.shortDescription || "";
+      chapters = _ytcppParseDescriptionChapters(desc);
+    }
+    _chaptersCache.set(videoId, chapters);
+    return chapters.map((c) => ({ ...c }));
   }
 
   let _activeTransitionDismiss = null;
@@ -3095,6 +3567,13 @@
   function showPlayer(overlay, videoId, shorts = false) {
     if (!overlay || !videoId) return;
 
+    _sfxHide(false);
+    if (overlay._ytcppHideBlankTimer) {
+      clearTimeout(overlay._ytcppHideBlankTimer);
+      overlay._ytcppHideBlankTimer = null;
+    }
+
+    document.documentElement.classList.add("yt-preview-playing-lock");
     document.body.classList.add("yt-preview-playing");
     _pauseObserver();
     document.querySelectorAll("video").forEach(v => {
@@ -3108,7 +3587,7 @@
     overlay.style.cssText = `
             position: fixed !important; top: 0 !important; left: 0 !important;
             width: 100vw !important; height: 100vh !important;
-            background: rgba(0,0,0,${getCfg("ytOverlayOpacity")}) !important;
+            background: rgba(8,9,12,${_ytcppOverlayAlpha(getCfg("ytImmersiveOverlayOpacity"))}) !important;
             z-index: 2147483648 !important; display: flex !important;
             justify-content: center !important; align-items: center !important;
             visibility: visible !important; opacity: 1 !important; outline: none;
@@ -3191,6 +3670,26 @@
         // The iframe may still be booting at click time. Retry activation until the child
         // has a ready video element; the hidden preload is kept alive while hovered.
         [0, 180, 400, 750, 1200, 1900, 2800, 4000, 5400].forEach((delay) => setTimeout(activatePrewarm, delay));
+        if (getCfg("ytSponsorBlockEnabled")) {
+          fetchSponsorSegments(videoId, (segments) => {
+            if (iframe.contentWindow) {
+              iframe.contentWindow.postMessage(
+                JSON.stringify({ type: "SPONSOR_SEGMENTS", value: segments }),
+                "*",
+              );
+            }
+          });
+        }
+        if (overlay._watchdogAbort?.signal.aborted) {
+          overlay._watchdogAbort = attachIframeWatchdog(iframe, () => {
+            try {
+              const url = new URL(iframe.src);
+              if (url.pathname.startsWith("/shorts/")) return url.pathname.split("/")[2] || null;
+              if (url.pathname.startsWith("/embed/"))  return url.pathname.split("/")[2] || null;
+            } catch (_) {}
+            return null;
+          });
+        }
         console.info("[YTCPP prewarm] reused on click after",
           Math.round(performance.now() - (overlay._ytcppPreloadStartedAt || performance.now())), "ms");
         overlay._ytcppPreloadVideoId = null;
@@ -3246,8 +3745,9 @@
       position:fixed !important; inset:0 !important;
       width:100vw !important; height:100vh !important; min-height:100vh !important; max-height:100vh !important;
       box-sizing:border-box !important; overflow-x:hidden !important; overflow-y:auto !important;
+      overscroll-behavior:contain !important;
       /* Static dimming keeps the cinematic backdrop without blurring the whole YouTube page every frame. */
-      background:rgba(8,9,12,0.92) !important;
+      background:rgba(8,9,12,${_ytcppOverlayAlpha(getCfg("ytImmersiveOverlayOpacity"))}) !important;
       -webkit-backdrop-filter:none !important;
       backdrop-filter:none !important;
       z-index:2147483648 !important; display:flex !important;
@@ -3265,7 +3765,7 @@
       hero.id = "yt-immersive-hero";
       hero.style.cssText = `
         width:100%; height:100vh; min-height:100vh; flex:0 0 100vh;
-        display:flex; align-items:center; justify-content:center;
+        display:flex; align-items:center; justify-content:center; gap:16px;
         box-sizing:border-box; padding:clamp(12px,2.5vh,30px) clamp(12px,2vw,36px);
         overflow:hidden;
       `;
@@ -3273,6 +3773,37 @@
       hero.appendChild(container);
     } else if (container.parentElement !== hero) {
       hero.appendChild(container);
+    }
+
+    let chaptersPanel = overlay.querySelector("#yt-immersive-chapters-panel");
+    if (!chaptersPanel) {
+      chaptersPanel = document.createElement("aside");
+      chaptersPanel.id = "yt-immersive-chapters-panel";
+      chaptersPanel.addEventListener("click", (e) => e.stopPropagation());
+      const chHeader = document.createElement("div");
+      chHeader.className = "ytcpp-ch-header";
+      const chTitle = document.createElement("span");
+      chTitle.className = "ytcpp-ch-header-title";
+      chTitle.textContent = "📑 章节";
+      const chClose = document.createElement("button");
+      chClose.type = "button";
+      chClose.className = "ytcpp-ch-close";
+      chClose.textContent = "✖";
+      chClose.title = "收起章节目录";
+      chClose.onclick = (e) => {
+        e.stopPropagation();
+        overlay._toggleChaptersPanel?.(false);
+      };
+      chHeader.append(chTitle, chClose);
+      const chList = document.createElement("div");
+      chList.className = "ytcpp-ch-list";
+      chList.addEventListener("scroll", () => {
+        overlay._chaptersUserScrolledAt = performance.now();
+      }, { passive: true });
+      chaptersPanel.append(chHeader, chList);
+    }
+    if (chaptersPanel.parentElement !== hero) {
+      hero.appendChild(chaptersPanel);
     }
 
     const fitPlayerToViewport = () => {
@@ -3284,9 +3815,13 @@
         container.style.setProperty("max-width", "none", "important");
         container.style.setProperty("max-height", "none", "important");
         container.style.setProperty("border-radius", "0", "important");
+        chaptersPanel.classList.remove("ytcpp-chapters-open", "ytcpp-chapters-drawer");
         return;
       }
-      const maxWidth = vw * 0.96;
+      const isChaptersOpen = !!overlay._chaptersOpen &&
+        (overlay._chaptersList?.length || 0) > 0;
+      const sideBySide = isChaptersOpen && vw >= 960;
+      const maxWidth = sideBySide ? Math.max(320, vw * 0.96 - 336) : vw * 0.96;
       const maxHeight = Math.min(vh * 0.90, vh - 32);
       const sizeScales = [0.45, 0.65, 0.82, 1.0, 0.95];
       const scale = overlay._immersiveSizeChosen ? (sizeScales[currentSizeIndex] || 1) : 1;
@@ -3311,10 +3846,27 @@
       container.style.setProperty("max-height", "none", "important");
       container.style.setProperty("aspect-ratio", overlay._isShorts ? "9 / 16" : "16 / 9", "important");
       container.style.setProperty("flex", "0 0 auto", "important");
-      container.style.setProperty("margin", "0 auto", "important");
+      container.style.setProperty("margin", sideBySide ? "0" : "0 auto", "important");
       container.style.setProperty("overflow", "visible", "important");
       container.style.setProperty("border-radius", "14px", "important");
       container.style.setProperty("box-shadow", "0 22px 70px rgba(0,0,0,.58), 0 0 0 1px rgba(255,255,255,.12)", "important");
+
+      if (isChaptersOpen) {
+        chaptersPanel.classList.add("ytcpp-chapters-open");
+        if (sideBySide) {
+          chaptersPanel.classList.remove("ytcpp-chapters-drawer");
+          chaptersPanel.style.width = "320px";
+          chaptersPanel.style.flex = "0 0 320px";
+          chaptersPanel.style.height = playerHeight + "px";
+        } else {
+          chaptersPanel.classList.add("ytcpp-chapters-drawer");
+          chaptersPanel.style.width = "";
+          chaptersPanel.style.flex = "";
+          chaptersPanel.style.height = "";
+        }
+      } else {
+        chaptersPanel.classList.remove("ytcpp-chapters-open", "ytcpp-chapters-drawer");
+      }
 
       const iframe = container.querySelector("iframe");
       if (iframe) {
@@ -3370,14 +3922,168 @@
     }
     if (host.parentElement !== overlay) overlay.appendChild(host);
 
+    const stopChaptersHighlightSync = () => {
+      if (overlay._chaptersSyncTimer) {
+        clearInterval(overlay._chaptersSyncTimer);
+        overlay._chaptersSyncTimer = null;
+      }
+    };
+
+    const setActiveChapterIndex = (idx, allowScroll = true) => {
+      const listEl = chaptersPanel.querySelector(".ytcpp-ch-list");
+      if (!listEl) return;
+      const items = listEl.children;
+      if (idx === overlay._chaptersActiveIdx && items[idx]?.classList.contains("ytcpp-ch-active")) return;
+      for (let i = 0; i < items.length; i++) {
+        items[i].classList.toggle("ytcpp-ch-active", i === idx);
+      }
+      overlay._chaptersActiveIdx = idx;
+      if (allowScroll && idx >= 0 && items[idx] &&
+          performance.now() - (overlay._chaptersUserScrolledAt || 0) > 2000) {
+        try { items[idx].scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (_) {}
+      }
+    };
+
+    const startChaptersHighlightSync = () => {
+      stopChaptersHighlightSync();
+      const list = overlay._chaptersList || [];
+      if (!overlay._chaptersOpen || !list.length) return;
+      const syncOnce = () => {
+        if (!_ytcppIsOverlayVisible(overlay) || !overlay._chaptersOpen) {
+          stopChaptersHighlightSync();
+          return;
+        }
+        const iframe = overlay.querySelector("iframe");
+        let doc = null;
+        try { doc = iframe?.contentDocument; } catch (_) {}
+        if (!doc) return;
+        const v = doc.querySelector("video.html5-main-video") || doc.querySelector("video");
+        if (!v || !Number.isFinite(v.currentTime)) return;
+        const ct = v.currentTime + 0.5;
+        let activeIdx = -1;
+        for (let i = 0; i < list.length; i++) {
+          if (list[i].startSeconds <= ct) activeIdx = i;
+          else break;
+        }
+        if (activeIdx >= 0) setActiveChapterIndex(activeIdx, true);
+      };
+      syncOnce();
+      overlay._chaptersSyncTimer = window.setInterval(syncOnce, 500);
+    };
+
+    const updateChaptersButtonStyle = () => {
+      const chBtn = overlay.querySelector("#chaptersBtn");
+      if (!chBtn) return;
+      const count = overlay._chaptersList?.length || 0;
+      if (count < 2) {
+        chBtn.style.display = "none";
+        return;
+      }
+      chBtn.style.display = "flex";
+      chBtn.textContent = `☰ ${count}`;
+      chBtn.style.color = overlay._chaptersOpen ? "#6cb8ff" : "#fff";
+      chBtn.style.borderColor = overlay._chaptersOpen ? "rgba(62,166,255,0.55)" : "rgba(255,255,255,.12)";
+    };
+
+    overlay._toggleChaptersPanel = (forceState) => {
+      const count = overlay._chaptersList?.length || 0;
+      if (count < 2) {
+        overlay._chaptersOpen = false;
+        stopChaptersHighlightSync();
+        updateChaptersButtonStyle();
+        fitPlayerToViewport();
+        return;
+      }
+      const next = typeof forceState === "boolean" ? forceState : !overlay._chaptersOpen;
+      overlay._chaptersOpen = next;
+      updateChaptersButtonStyle();
+      fitPlayerToViewport();
+      if (next) startChaptersHighlightSync();
+      else stopChaptersHighlightSync();
+    };
+
+    const renderChaptersPanel = (chapters) => {
+      const list = Array.isArray(chapters) && chapters.length >= 2 ? chapters : [];
+      overlay._chaptersList = list;
+      overlay._chaptersActiveIdx = -1;
+      const titleEl = chaptersPanel.querySelector(".ytcpp-ch-header-title");
+      const listEl = chaptersPanel.querySelector(".ytcpp-ch-list");
+      if (titleEl) titleEl.textContent = list.length ? `📑 章节 (${list.length})` : "📑 章节";
+      if (listEl) {
+        listEl.replaceChildren();
+        list.forEach((ch, idx) => {
+          const item = document.createElement("div");
+          item.className = "ytcpp-ch-item";
+          if (ch.thumbUrl) {
+            const img = document.createElement("img");
+            img.className = "ytcpp-ch-thumb";
+            img.src = ch.thumbUrl;
+            img.alt = "";
+            img.loading = "lazy";
+            item.appendChild(img);
+          }
+          const meta = document.createElement("div");
+          meta.className = "ytcpp-ch-meta";
+          const title = document.createElement("div");
+          title.className = "ytcpp-ch-title";
+          title.textContent = ch.title;
+          const time = document.createElement("span");
+          time.className = "ytcpp-ch-time";
+          time.textContent = ch.timeText || _ytcppFormatChapterTime(ch.startSeconds);
+          meta.append(title, time);
+          item.appendChild(meta);
+          item.onclick = (ev) => {
+            ev.stopPropagation();
+            const iframe = overlay.querySelector("iframe");
+            if (iframe?.contentWindow) {
+              iframe.contentWindow.postMessage(
+                JSON.stringify({ type: "SEEK_TO", value: { seconds: ch.startSeconds } }),
+                "*",
+              );
+            }
+            setActiveChapterIndex(idx, false);
+            if (window.innerWidth < 960) {
+              overlay._toggleChaptersPanel?.(false);
+            }
+          };
+          listEl.appendChild(item);
+        });
+      }
+      if (!list.length) {
+        overlay._chaptersOpen = false;
+        stopChaptersHighlightSync();
+      }
+      updateChaptersButtonStyle();
+      fitPlayerToViewport();
+    };
+
     if (isNewVideo) {
       host.replaceChildren();
       overlay.dataset.immersiveVideoId = videoId;
       overlay.scrollTop = 0;
+
+      overlay._chaptersAbort?.abort();
+      const chSession = (overlay._chaptersSession || 0) + 1;
+      overlay._chaptersSession = chSession;
+      overlay._chaptersOpen = false;
+      overlay._chaptersList = [];
+      renderChaptersPanel([]);
+
+      const chAbort = new AbortController();
+      overlay._chaptersAbort = chAbort;
+      fetchVideoChapters(videoId, chAbort.signal).then((chapters) => {
+        if (chAbort.signal.aborted ||
+            overlay._chaptersSession !== chSession ||
+            !_ytcppIsOverlayVisible(overlay)) return;
+        renderChaptersPanel(chapters);
+      }).catch(() => {});
     }
 
-    // Keep the original API-key prompt behavior and comment-loading path intact.
-    showComments(videoId, shorts);
+    // Keep the original API-key prompt behavior only when an API key is already set;
+    // otherwise rely on the non-blocking setup card rendered beneath the player.
+    if (API_KEY) {
+      showComments(videoId, shorts);
+    }
 
     if (!API_KEY && (isNewVideo || !host.firstElementChild)) {
       const setupCard = document.createElement("div");
@@ -3414,6 +4120,9 @@
           if (data.type === "YTCPP_SCROLL_PARENT" && Number.isFinite(data.deltaY)) {
             overlay.scrollBy({ top: data.deltaY, behavior: "auto" });
           }
+          if (data.type === "YTCPP_TOGGLE_CHAPTERS") {
+            overlay._toggleChaptersPanel?.();
+          }
         } catch (_) {}
       };
       window.addEventListener("message", overlay._immersiveWheelListener);
@@ -3438,7 +4147,10 @@
       overlay._immersiveResizeListener = null;
     }
 
+    document.documentElement.classList.remove("yt-preview-playing-lock");
     document.body.classList.remove("yt-preview-playing");
+    ytUserInteracting = false;
+    delete overlay.dataset.immersiveVideoId;
     _resumeObserver();
 
     // createPlayer() keeps a persistent overlay; leave its fullscreen and speed-status
@@ -3448,6 +4160,24 @@
     }
 
     overlay._watchdogAbort?.abort();
+    overlay._chaptersAbort?.abort();
+    overlay._chaptersSession = (overlay._chaptersSession || 0) + 1;
+    if (overlay._chaptersSyncTimer) {
+      clearInterval(overlay._chaptersSyncTimer);
+      overlay._chaptersSyncTimer = null;
+    }
+    overlay._chaptersOpen = false;
+    overlay._chaptersList = [];
+    const chPanel = overlay.querySelector("#yt-immersive-chapters-panel");
+    if (chPanel) chPanel.classList.remove("ytcpp-chapters-open", "ytcpp-chapters-drawer");
+    const chBtn = overlay.querySelector("#chaptersBtn");
+    if (chBtn) chBtn.style.display = "none";
+    overlay._ytcppUserPromotionSession = (overlay._ytcppUserPromotionSession || 0) + 1;
+    if (overlay._ytcppUserPromotionState) {
+      clearTimeout(overlay._ytcppUserPromotionState.timer);
+      clearTimeout(overlay._ytcppUserPromotionState.secondClickTimer);
+      overlay._ytcppUserPromotionState = null;
+    }
     _ytcppClearPrewarmMuteGuard(overlay);
     _ytcppStopProgressRefresh(overlay);
     _ytcppClearHoverPrewarmTimers();
@@ -3469,7 +4199,12 @@
       post("mute");
       post("setVolume", [0]);
 
-      setTimeout(() => {
+      if (overlay._ytcppHideBlankTimer) {
+        clearTimeout(overlay._ytcppHideBlankTimer);
+      }
+      overlay._ytcppHideBlankTimer = setTimeout(() => {
+        overlay._ytcppHideBlankTimer = null;
+        if (_ytcppIsOverlayVisible(overlay)) return;
         // A new hover may start preparing another video during the close animation.
         // Do not let this old close timer wipe out that newly prepared iframe.
         if (overlay._ytcppPreloadVideoId && !_ytcppIsOverlayVisible(overlay)) return;
@@ -3540,6 +4275,7 @@
       clearInterval(timer);
       const idx = CleanupManager.timers.indexOf(timer);
       if (idx !== -1) CleanupManager.timers.splice(idx, 1);
+      CleanupManager.removeListener(window, "message", onMessage);
     }, { once: true });
 
     return watchdogAbort;
@@ -3548,14 +4284,14 @@
   function createPlayer(videoId, shorts = false) {
     if (persistentOverlay) return persistentOverlay;
 
-    const opacity = getCfg("ytOverlayOpacity");
+    const opacity = _ytcppOverlayAlpha(getCfg("ytImmersiveOverlayOpacity"));
     const overlay = document.createElement("div");
     overlay.id = "yt-preview-popup";
     overlay.tabIndex = -1;
     overlay._isShorts = shorts;
     overlay.style.cssText = `
             position:fixed;top:0;left:0;width:100%;height:100%;
-            background:rgba(0,0,0,${opacity});z-index:2147483648;
+            background:rgba(8,9,12,${opacity});z-index:2147483648;
             display:flex;justify-content:center;align-items:center;
             outline:none;visibility:hidden;
         `;
@@ -3570,6 +4306,7 @@
 
     const preCalculatedSize = calculatePlayerSize(shorts);
     const container = document.createElement("div");
+    container.id = "yt-immersive-player-container";
     container.style.cssText = `
             position:relative;
             width:${preCalculatedSize.width};
@@ -3636,6 +4373,25 @@
     });
     overlay._watchdogAbort = _watchdogAbort;
 
+    const _ytcppApplyToolbarButtonMetrics = (ctrl, rawSize) => {
+      if (!ctrl) return;
+      const s = Math.max(10, Math.min(36, Number(rawSize) || 10));
+      const h = Math.round(s * 1.9);
+      const minW = Math.round(s * 2.3);
+      const padX = Math.max(4, Math.round(s * 0.45));
+      Array.from(ctrl.children).forEach((btn) => {
+        btn.style.fontSize = s + "px";
+        btn.style.height = h + "px";
+        btn.style.minWidth = minW + "px";
+        btn.style.padding = `0 ${padX}px`;
+      });
+    };
+
+    const _ytcppToolbarTopPx = (rawOffset) => {
+      const n = Number(rawOffset);
+      return Math.max(0, Number.isFinite(n) ? Math.round(n) : 2) + "px";
+    };
+
     const controls = document.createElement("div");
     controls.id = "yt-p-controls";
     const btnStyle = `
@@ -3644,7 +4400,7 @@
             box-sizing:border-box; height:19px; min-width:23px; padding:0 4px;
             font-size:10px;
             cursor:pointer;
-            opacity:${getCfg("ytPopupSymbolOpacity")};
+            opacity:${_ytcppToolbarAlpha(getCfg("ytImmersiveToolbarOpacity"))};
             color:#fff; text-shadow:0 1px 4px #000; font-weight:bold;
             text-align:center; border:1px solid rgba(255,255,255,.12);
             border-radius:9px; background:rgba(255,255,255,.065);
@@ -3654,7 +4410,7 @@
     // Keep custom controls away from the native Shorts info/comments rail on the right.
     // Static translucent fill avoids the compositing cost of live backdrop blur.
     controls.style.cssText = `
-            position:fixed; top:2px; left:12px; right:auto;
+            position:fixed; top:${_ytcppToolbarTopPx(getCfg("ytImmersiveToolbarTop"))}; left:12px; right:auto;
             display:flex; flex-direction:row; align-items:center; gap:3px;
             z-index:2147483647; padding:3px; border-radius:9px;
             background:rgba(10,12,16,.84); border:1px solid rgba(255,255,255,.15);
@@ -3677,74 +4433,20 @@
     controls.appendChild(_mkBtn("closeBtn", "close", "✖"));
     controls.appendChild(_mkBtn("fullscreenBtn", "resize", "⛶", " — 全屏切换"));
     controls.appendChild(_mkBtn("qualityBtn", "quality", "MAX"));
-
-    const dropdown = document.createElement("div");
-    dropdown.id = "yt-ctrl-dropdown";
-    dropdown.style.display = "none";
-    container.appendChild(dropdown);
+    const chaptersBtn = _mkBtn("chaptersBtn", "chapters", "☰");
+    chaptersBtn.title = "显示/隐藏章节目录";
+    chaptersBtn.onclick = (e) => {
+      e.stopPropagation();
+      overlay._toggleChaptersPanel?.();
+    };
+    controls.appendChild(chaptersBtn);
+    _ytcppApplyToolbarButtonMetrics(controls, getCfg("ytImmersiveToolbarSize"));
+    chaptersBtn.style.display = "none";
 
     const sendToIframe = (type, value) => {
       if (iframe.contentWindow) {
         iframe.contentWindow.postMessage(JSON.stringify({ type, value }), "*");
       }
-    };
-
-    let _ddCloseHandler = null;
-
-    const showDropdown = (anchorBtn, label, items, onSelect) => {
-      if (dropdown.style.display !== "none" && dropdown._anchor === anchorBtn) {
-        dropdown.style.display = "none";
-        dropdown._anchor = null;
-        return;
-      }
-      dropdown._anchor = anchorBtn;
-
-      dropdown.innerHTML = "";
-      if (label) {
-        const lbl = document.createElement("div");
-        lbl.className = "yt-dd-label";
-        lbl.textContent = label;
-        dropdown.appendChild(lbl);
-      }
-      items.forEach(({ text, value, active }) => {
-        const item = document.createElement("div");
-        item.className = "yt-dd-item" + (active ? " yt-dd-active" : "");
-        item.textContent = text;
-        item.onclick = (ev) => {
-          ev.stopPropagation();
-          dropdown.style.display = "none";
-          dropdown._anchor = null;
-          onSelect(value);
-        };
-        dropdown.appendChild(item);
-      });
-
-      dropdown.style.cssText = "display:block; position:fixed; z-index:2147483649;";
-      const btnRect = anchorBtn.getBoundingClientRect();
-      const ddW = dropdown.offsetWidth || 180;
-      const ddH = dropdown.offsetHeight || 40;
-      const gap = 8;
-      const nearLeft = btnRect.left < window.innerWidth * 0.5;
-      let left = nearLeft
-        ? Math.min(Math.max(8, btnRect.left), window.innerWidth - ddW - 8)
-        : btnRect.left - ddW - gap;
-      let top = nearLeft ? btnRect.bottom + gap : btnRect.top + btnRect.height / 2 - ddH / 2;
-      if (top + ddH > window.innerHeight - 8) top = btnRect.top - ddH - gap;
-      top = Math.max(8, Math.min(top, window.innerHeight - ddH - 8));
-      left = Math.max(8, Math.min(left, window.innerWidth - ddW - 8));
-      dropdown.style.left = left + "px";
-      dropdown.style.top  = top  + "px";
-
-      if (_ddCloseHandler) document.removeEventListener("click", _ddCloseHandler, true);
-      _ddCloseHandler = (ev) => {
-        if (!dropdown.contains(ev.target) && ev.target !== anchorBtn) {
-          dropdown.style.display = "none";
-          dropdown._anchor = null;
-          document.removeEventListener("click", _ddCloseHandler, true);
-          _ddCloseHandler = null;
-        }
-      };
-      setTimeout(() => document.addEventListener("click", _ddCloseHandler, true), 0);
     };
 
     const fullscreenBtn = controls.querySelector("#fullscreenBtn");
@@ -3780,6 +4482,7 @@
         container.style.setProperty("margin", "0", "important");
         fullscreenBtn.textContent = "⤢"; fullscreenBtn.title = "退出全屏";
         controls.style.opacity = "1";
+        if (overlay._chaptersOpen) overlay._toggleChaptersPanel?.(false);
       } else restoreContainerStyle();
     };
     CleanupManager.addListener(document, "fullscreenchange", fullscreenChangeHandler);
@@ -3848,7 +4551,17 @@
     playerDiv.appendChild(iframe);
     container.appendChild(playerDiv);
     container.appendChild(controls);
-    overlay.appendChild(container);
+    // Create the hero wrapper upfront so moving container on first open never reparents and reloads the prewarmed iframe.
+    const hero = document.createElement("section");
+    hero.id = "yt-immersive-hero";
+    hero.style.cssText = `
+      width:100%; height:100vh; min-height:100vh; flex:0 0 100vh;
+      display:flex; align-items:center; justify-content:center; gap:16px;
+      box-sizing:border-box; padding:clamp(12px,2.5vh,30px) clamp(12px,2vw,36px);
+      overflow:hidden;
+    `;
+    hero.appendChild(container);
+    overlay.appendChild(hero);
     document.body.appendChild(overlay);
 
     persistentOverlay = overlay;
@@ -4001,10 +4714,31 @@
     _cpPlayerHint.style.cssText = "font-size:11px;color:#666;margin-bottom:8px;";
     _cpPlayerHint.textContent = txt("player_side_hint");
     p.appendChild(_cpPlayerHint);
-    p.appendChild(_mkRangeRow(txt("bg_density"),   "ytOverlayOpacity",     0.1, 1));
-    p.appendChild(_mkRangeRow(txt("v_pos"),        "ytPopupButtonOffset",  0,   200));
-    p.appendChild(_mkRangeRow(txt("icon_size"),    "ytPopupSymbolSize",    10,  50));
-    p.appendChild(_mkRangeRow(txt("icon_opacity"), "ytPopupSymbolOpacity", 0.1, 1));
+    p.appendChild(_mkRangeRow(txt("bg_density"),   "ytImmersiveOverlayOpacity", 0.1, 1));
+    p.appendChild(_mkRangeRow(txt("v_pos"),        "ytImmersiveToolbarTop",     0,   200));
+    p.appendChild(_mkRangeRow(txt("icon_size"),    "ytImmersiveToolbarSize",    10,  36));
+    p.appendChild(_mkRangeRow(txt("icon_opacity"), "ytImmersiveToolbarOpacity", 0.2, 1));
+    const _isZhPanel = currentLang === "zh-CN" || currentLang === "zh-TW";
+    p.appendChild(_mkSelectRow(_isZhPanel ? "⚡ 悬停预热模式" : "⚡ Hover Prewarm", "ytPrewarmMode", (sel) => {
+      const options = _isZhPanel
+        ? [
+            ["button", "仅悬停 ▶ 按钮（推荐）"],
+            ["off", "关闭悬停预热"],
+            ["card", "悬停整个封面"],
+          ]
+        : [
+            ["button", "Hover ▶ button only (Recommended)"],
+            ["off", "Off"],
+            ["card", "Hover entire thumbnail"],
+          ];
+      options.forEach(([val, label]) => {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = label;
+        opt.selected = (_ytcppGetPrewarmMode() === val);
+        sel.appendChild(opt);
+      });
+    }));
 
     const _cpSbSec = document.createElement("div");
     _cpSbSec.className = "yt-cp-section";
@@ -4070,28 +4804,61 @@
       const d = document.getElementById("d_" + k);
       if (d) d.textContent = v;
 
-      if (["ytThumbButtonSize", "ytThumbFontSize", "ytThumbOpacity"].includes(k)) {
-        document.querySelectorAll(".yt-preview-play-btn, .yt-preview-comment-btn").forEach(btn => {
+      if (["ytThumbButtonSize", "ytThumbFontSize", "ytThumbOpacity", "ytButtonSpacing"].includes(k)) {
+        if (k === "ytThumbButtonSize") _sfxSize = Number(v);
+        if (k === "ytThumbFontSize")   _sfxFont = Number(v);
+        if (k === "ytThumbOpacity")    _sfxOpacity = Number(v);
+        if (k === "ytButtonSpacing")   _sfxSpacing = Number(v);
+        document.querySelectorAll(".yt-preview-play-btn, .yt-preview-comment-btn, #yt-sfx-play, #yt-sfx-comment").forEach(btn => {
           if (k === "ytThumbButtonSize") { btn.style.width = v + "px"; btn.style.height = v + "px"; }
           if (k === "ytThumbFontSize")   btn.style.fontSize = v + "px";
           if (k === "ytThumbOpacity")    btn.style.backgroundColor = `rgba(0,0,0,${v})`;
         });
+        if (k === "ytThumbButtonSize" || k === "ytButtonSpacing") {
+          const curSize = Number(document.getElementById("ytThumbButtonSize")?.value ?? _sfxSize);
+          const curSpacing = Number(document.getElementById("ytButtonSpacing")?.value ?? _sfxSpacing);
+          document.querySelectorAll(".yt-preview-container").forEach((c) => {
+            const pBtn = c.querySelector(":scope > .yt-preview-play-btn");
+            const cBtn = c.querySelector(":scope > .yt-preview-comment-btn");
+            if (pBtn && cBtn) {
+              cBtn.style.left = (8 + curSize + curSpacing) + "px";
+            }
+          });
+          if (_sfxThumbEl) _sfxPositionButtons(_sfxThumbEl);
+        }
       }
 
       const popup = document.getElementById("yt-preview-popup");
       if (popup) {
-        if (k === "ytOverlayOpacity") popup.style.background = `rgba(0,0,0,${v})`;
+        if (k === "ytImmersiveOverlayOpacity") popup.style.setProperty("background", `rgba(8,9,12,${_ytcppOverlayAlpha(v)})`, "important");
         const ctrl = popup.querySelector("#yt-p-controls");
         if (ctrl) {
-          if (k === "ytPopupButtonOffset") ctrl.style.top = Math.max(10, v - 30) + "px";
-          if (k === "ytPopupSymbolSize")   ctrl.querySelectorAll("div").forEach(d => d.style.fontSize   = v + "px");
-          if (k === "ytPopupSymbolOpacity") ctrl.querySelectorAll("div").forEach(d => d.style.opacity = v);
+          if (k === "ytImmersiveToolbarTop") {
+            const n = Number(v);
+            ctrl.style.top = Math.max(0, Number.isFinite(n) ? Math.round(n) : 2) + "px";
+          }
+          if (k === "ytImmersiveToolbarSize") {
+            const s = Math.max(10, Math.min(36, Number(v) || 10));
+            const h = Math.round(s * 1.9);
+            const minW = Math.round(s * 2.3);
+            const padX = Math.max(4, Math.round(s * 0.45));
+            Array.from(ctrl.children).forEach((btn) => {
+              btn.style.fontSize = s + "px";
+              btn.style.height = h + "px";
+              btn.style.minWidth = minW + "px";
+              btn.style.padding = `0 ${padX}px`;
+            });
+          }
+          if (k === "ytImmersiveToolbarOpacity") {
+            const alpha = _ytcppToolbarAlpha(v);
+            Array.from(ctrl.children).forEach((d) => { d.style.opacity = alpha; });
+          }
         }
       }
 
       const mini = document.getElementById("yt-mini-player");
       if (mini) {
-        if (k === "ytOverlayOpacity") mini.style.background = `rgba(0,0,0,${v})`;
+        if (k === "ytImmersiveOverlayOpacity") mini.style.background = `rgba(0,0,0,${_ytcppOverlayAlpha(v)})`;
       }
     };
 
@@ -4397,6 +5164,8 @@
     bodyGuardObserver.observe(htmlEl, { childList: true });
   })();
 
+  let _ytcppCommentRequestSession = 0;
+
   function showComments(videoId, shorts = false) {
     if (!API_KEY) {
       showApiKeyPrompt(videoId);
@@ -4419,6 +5188,7 @@
       `;
 
     const closeComments = () => {
+      _ytcppCommentRequestSession++;
       if (currentAbortController) currentAbortController.abort();
       overlay.remove();
     };
@@ -4595,7 +5365,7 @@
     box.append(topBar, titleBar, content);
     const immersiveHost = document.getElementById("yt-immersive-comments");
     const activePlayer = document.getElementById("yt-preview-popup");
-    if (immersiveHost && activePlayer?.dataset.immersiveVideoId === videoId) {
+    if (immersiveHost && _ytcppIsOverlayVisible(activePlayer) && activePlayer?.dataset.immersiveVideoId === videoId) {
       box.style.cssText = `
         width:100%; min-height:0; max-height:none; box-sizing:border-box;
         background:rgba(22,23,27,0.76); color:#fff; font-size:15px;
@@ -4622,16 +5392,18 @@
     let _searchDebounce = null;
 
     const load = (pt = "") => {
+      const reqSession = ++_ytcppCommentRequestSession;
       content.replaceChildren();
       const loadDiv = document.createElement("div");
       loadDiv.style.cssText = "text-align:center;color:#aaa;padding:20px;";
       loadDiv.textContent = txt("c_loading");
       content.appendChild(loadDiv);
       pageToken = pt;
-      const order = document.getElementById("c_order").value;
-      const max = document.getElementById("c_count").value;
+      const order = orderSel.value;
+      const max = countSel.value;
 
-      fetchComments(videoId, order, parseInt(max), pt, (data, error) => {
+      fetchComments(videoId, order, parseInt(max), pt, reqSession, (data, error) => {
+        if (reqSession !== _ytcppCommentRequestSession) return;
         content.replaceChildren();
         if (error) {
           const errDiv = document.createElement("div");
@@ -4680,19 +5452,21 @@
         div.appendChild(likeDiv);
         content.appendChild(div);
       });
-      const lang = document.getElementById("c_lang").value;
+      const lang = langSel.value;
       if (lang) translateAll(content, lang);
     };
 
-    const fetchComments = (vid, order, target, pt, cb) => {
+    const fetchComments = (vid, order, target, pt, reqSession, cb) => {
       let acc = [];
       let localPt = pt;
       const fetchPage = () => {
+        if (reqSession !== _ytcppCommentRequestSession) return;
         const url = `${COMMENT_API}?part=snippet&videoId=${vid}&maxResults=${Math.min(target - acc.length, 100)}&order=${order}&key=${encodeURIComponent(API_KEY)}${localPt ? `&pageToken=${encodeURIComponent(localPt)}` : ""}`;
         GM_xmlhttpRequest({
           method: "GET",
           url,
           onload: (res) => {
+            if (reqSession !== _ytcppCommentRequestSession) return;
             try {
               const json = JSON.parse(res.responseText);
               if (json.error) {
@@ -4721,40 +5495,42 @@
               cb([], { message: txt("c_err_parse") });
             }
           },
-          onerror: () => cb([], { message: txt("c_err_net") }),
+          onerror: () => {
+            if (reqSession !== _ytcppCommentRequestSession) return;
+            cb([], { message: txt("c_err_net") });
+          },
         });
       };
       fetchPage();
     };
 
-    document.getElementById("c_order").onchange = () => {
+    orderSel.onchange = () => {
       prevStack = [];
       pageToken = "";
       nextPageToken = "";
       load();
     };
 
-    document.getElementById("c_count").onchange = () => {
+    countSel.onchange = () => {
       prevStack = [];
       pageToken = "";
       nextPageToken = "";
       load();
     };
 
-    document.getElementById("c_lang").onchange = () => {
+    langSel.onchange = () => {
       if (currentAbortController) {
         currentAbortController.abort();
       }
-      const sel  = document.getElementById("c_lang");
-      const lang = sel.value;
+      const lang = langSel.value;
       if (lang) {
         bumpLangHit(lang);
-        prependTopLangs(sel);
+        prependTopLangs(langSel);
       }
       translateAll(content, lang);
     };
 
-    document.getElementById("c_search").oninput = (e) => {
+    searchInput.oninput = (e) => {
       const k = e.target.value.toLowerCase();
       clearTimeout(_searchDebounce);
       _searchDebounce = setTimeout(() => {
@@ -4817,42 +5593,51 @@
     const nodes = container.querySelectorAll(".c_text");
     if (nodes.length === 0) return;
 
-    Promise.allSettled(Array.from(nodes).map(async (node) => {
-      const text = node.textContent;
-      if (!text.trim()) return;
+    const nodeList = Array.from(nodes);
+    const CONCURRENCY = 4;
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < nodeList.length && !signal.aborted) {
+        const node = nodeList[cursor++];
+        const text = node.textContent;
+        if (!text.trim()) continue;
 
-      try {
-        const res = await fetch(
-          `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${lang}&dt=t&q=${encodeURIComponent(text)}`,
-          { signal },
-        );
+        try {
+          const res = await fetch(
+            `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${lang}&dt=t&q=${encodeURIComponent(text)}`,
+            { signal },
+          );
 
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
-        const json = await res.json();
-        if (!json || !Array.isArray(json[0])) {
-          throw new Error("Invalid response");
-        }
+          const json = await res.json();
+          if (!json || !Array.isArray(json[0])) {
+            throw new Error("Invalid response");
+          }
 
-        const translated = json[0].map((x) => x[0]).join("");
-        if (translated === text) return;
+          const translated = json[0].map((x) => x[0]).join("");
+          if (translated === text) continue;
 
-        if (signal.aborted) return;
+          if (signal.aborted) return;
 
-        const translatedDiv = document.createElement("div");
-        translatedDiv.textContent = translated;
-        translatedDiv.style.cssText = `
+          const translatedDiv = document.createElement("div");
+          translatedDiv.textContent = translated;
+          translatedDiv.style.cssText = `
                     background:black; color:yellow; padding:4px;
                     margin-top:2px; border-radius:4px;
                     user-select: text; cursor: text;
                 `;
-        translatedDiv.className = "translated-text";
-        node.parentNode?.insertBefore(translatedDiv, node.nextSibling);
-      } catch (error) {
-        if (error.name === "AbortError") return;
-        console.error("Translation error:", error);
+          translatedDiv.className = "translated-text";
+          node.parentNode?.insertBefore(translatedDiv, node.nextSibling);
+        } catch (error) {
+          if (error.name === "AbortError") return;
+          console.error("Translation error:", error);
+        }
       }
-    })).catch(console.error);
+    };
+    Promise.allSettled(
+      Array.from({ length: Math.min(CONCURRENCY, nodeList.length) }, worker),
+    ).catch(console.error);
   }
 
   function showApiKeyPrompt(vid) {
@@ -4952,37 +5737,46 @@
   // previews can remain audible even while the prewarm iframe is correctly muted.
   // Intentionally leave YouTube's native card-preview mute/volume controls untouched.
 
+  function _ytcppResolveThumbContainer(el) {
+    if (!el) return null;
+    if (el.matches("ytd-thumbnail, yt-thumbnail-view-model")) return el;
+    return el.querySelector("ytd-thumbnail") ||
+      el.querySelector("yt-thumbnail-view-model") ||
+      el.querySelector(".shortsLockupViewModelHostThumbnailContainer, a.yt-lockup-view-model__content-image") ||
+      el;
+  }
+
   function initButtons() {
-    const onSearch = window.location.pathname === "/results";
-    const targets =
-      "ytd-thumbnail, ytd-rich-item-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-compact-video-renderer";
+    const targets = [
+      "ytd-thumbnail",
+      "yt-thumbnail-view-model",
+      "yt-lockup-view-model",
+      "ytm-shorts-lockup-view-model",
+      "ytm-shorts-lockup-view-model-v2",
+      "ytd-rich-item-renderer",
+      "ytd-video-renderer",
+      "ytd-grid-video-renderer",
+      "ytd-compact-video-renderer",
+      "ytd-playlist-video-renderer",
+      "ytd-playlist-panel-video-renderer",
+      "ytd-reel-item-renderer",
+      "ytd-rich-grid-slim-media",
+    ].join(", ");
+    const cardSelector = "yt-lockup-view-model, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, ytd-grid-video-renderer, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer, ytd-reel-item-renderer, ytd-rich-grid-slim-media";
+    const processed = new Set();
 
     document.querySelectorAll(targets).forEach((el) => {
-      const anchor = el.querySelector('a[href*="/watch"], a[href*="/shorts/"]');
-      if (!anchor) return;
+      if (el.closest("#yt-preview-popup, #yt-mini-player, #yt-comment-overlay")) return;
+      const anchor = el.querySelector('a[href*="/watch"], a[href*="/shorts/"]') ||
+        el.closest('a[href*="/watch"], a[href*="/shorts/"]') ||
+        el.closest(cardSelector)?.querySelector('a[href*="/watch"], a[href*="/shorts/"]');
+      if (!anchor || !getID(anchor.href)) return;
 
-      if (!onSearch) {
-        const container = el.querySelector("ytd-thumbnail") || el;
-        if (container.offsetWidth > 0) addButtons(container, anchor);
-        return;
-      }
+      const container = _ytcppResolveThumbContainer(el);
+      if (!container || processed.has(container)) return;
+      processed.add(container);
 
-      const card = el.closest("ytd-video-renderer");
-      if (!card) return;
-
-      const container = card.querySelector("ytd-thumbnail") || card;
-      if (container.offsetWidth > 0) addButtons(container, anchor);
-
-      if (card.dataset.sfxReady) return;
-      card.dataset.sfxReady = "1";
-
-      const thumb = card.querySelector("ytd-thumbnail") || card;
-
-      card.addEventListener("mouseenter", () => _sfxShow(thumb, anchor));
-      card.addEventListener("mouseleave", (e) => {
-        if (e.relatedTarget === _sfPlay || e.relatedTarget === _sfComment) return;
-        _sfxHide();
-      });
+      addButtons(container, anchor);
     });
   }
 
@@ -5030,5 +5824,10 @@
   const _resumeObserver = () => observer.observe(document.body, { childList: true, subtree: true });
 
   CleanupManager.addListener(window, "yt-navigate-finish", initButtons);
+  CleanupManager.addListener(window, "yt-page-data-updated", _debouncedInitButtons);
+  CleanupManager.addListener(document, "visibilitychange", () => {
+    if (!document.hidden) _debouncedInitButtons();
+  });
+  CleanupManager.addListener(window, "scroll", () => _sfxHide(false), { passive: true });
   setTimeout(initButtons, 1000);
 })();
